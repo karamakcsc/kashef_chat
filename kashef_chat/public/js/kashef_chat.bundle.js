@@ -101,7 +101,7 @@
 		},
 	};
 
-	let $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
+	let $launcher, $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
 	let $historyView, $historyList, $historySearchInput;
 	let $sendBtn, $activeTyping;
 	let $micBtn, $voicePanel;
@@ -116,14 +116,37 @@
 		});
 	}
 
+	// "Ask Kashef" launcher tooltip text, same frappe.boot.lang check already
+	// used for the welcome message elsewhere in this file.
+	function launcher_tooltip_text() {
+		return frappe.boot && frappe.boot.lang === "ar" ? "اسأل كاشف" : __("Ask Kashef");
+	}
+
 	function build_widget() {
-		$button = $(
-			'<button class="kashef-chat-button" title="' + __("Chat with assistant") + '">' +
-				'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
-				'<path d="M12 3C7.03 3 3 6.58 3 11c0 2.39 1.19 4.53 3.08 6.01-.05.86-.33 2.02-1.08 3.24 1.6-.2 2.9-.86 3.87-1.55 1.02.34 2.13.53 3.13.53 4.97 0 9-3.58 9-8s-4.03-8-9-8Z" fill="currentColor"/>' +
-				"</svg>" +
-			"</button>"
+		$launcher = $(
+			'<div class="kashef-chat-launcher">' +
+				'<span class="kashef-chat-launcher-ring" aria-hidden="true"></span>' +
+				'<button class="kashef-chat-button" type="button" title="' + __("Chat with assistant") + '">' +
+					// Chat-bubble-with-bot-antenna icon (message-chatbot style) --
+					// signals "AI chat", not a generic message icon.
+					'<svg class="kashef-chat-button-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+						'<path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>' +
+						'<circle cx="9.5" cy="9.3" r="1" fill="currentColor"/>' +
+						'<circle cx="14.5" cy="9.3" r="1" fill="currentColor"/>' +
+						'<path d="M12 2v2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+						'<circle cx="12" cy="1.6" r="1" fill="currentColor"/>' +
+					"</svg>" +
+					// Sparkle badge -- signals "AI-powered" rather than a plain chat button.
+					'<span class="kashef-chat-button-badge" aria-hidden="true">' +
+						'<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">' +
+							'<path d="M12 2c.4 3.2 1 5.4 2 6.4S17.6 9.6 20.8 10c-3.2.4-5.4 1-6.8 2.4S12 16.4 12 19.6c-.4-3.2-1-5.4-2.4-6.8S6.2 10.9 3.2 10c3-.4 5.2-1 6.6-2.4S11.6 5.2 12 2Z"/>' +
+						"</svg>" +
+					"</span>" +
+				"</button>" +
+				'<span class="kashef-chat-launcher-tooltip">' + launcher_tooltip_text() + "</span>" +
+			"</div>"
 		).appendTo("body");
+		$button = $launcher.find(".kashef-chat-button");
 
 		$panel = build_panel().appendTo("body");
 
@@ -132,13 +155,13 @@
 
 	function open_panel() {
 		$panel.addClass("kashef-chat-open");
-		$button.addClass("kashef-chat-button-hidden");
+		$launcher.addClass("kashef-chat-launcher-hidden");
 		if (!state.has_messages) render_welcome_state();
 	}
 
 	function close_panel() {
 		$panel.removeClass("kashef-chat-open");
-		$button.removeClass("kashef-chat-button-hidden");
+		$launcher.removeClass("kashef-chat-launcher-hidden");
 		// Closing the widget mid-recording shouldn't leave the mic stream
 		// open in the background (the browser tab's mic indicator would
 		// stay on with nothing visibly using it).
