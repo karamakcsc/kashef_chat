@@ -146,13 +146,20 @@ after_migrate = ["kashef_chat.setup.seed_defaults.seed_system_prompt"]
 # -----------
 # Permissions evaluated in scripted ways
 
-# permission_query_conditions = {
-# 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
-# }
-#
-# has_permission = {
-# 	"Event": "frappe.desk.doctype.event.event.has_permission",
-# }
+# Row-level visibility for the Collaborate feature's two doctypes -- both
+# grant the "All" role a broad DocType-level read/write/create (see their
+# own .json permissions), narrowed per-row here to sender/recipient (direct
+# messages) or raised_by/department-member (department requests), plus
+# System Manager. See kashef_chat/collaborate/permissions.py.
+permission_query_conditions = {
+	"Kashef Chat Direct Message": "kashef_chat.collaborate.permissions.direct_message_permission_query_conditions",
+	"Kashef Chat Department Request": "kashef_chat.collaborate.permissions.department_request_permission_query_conditions",
+}
+
+has_permission = {
+	"Kashef Chat Direct Message": "kashef_chat.collaborate.permissions.direct_message_has_permission",
+	"Kashef Chat Department Request": "kashef_chat.collaborate.permissions.department_request_has_permission",
+}
 
 # Document Events
 # ---------------

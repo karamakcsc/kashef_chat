@@ -89,6 +89,16 @@ def get_session(note_name, user):
 	return {"name": note.name, "title": note.title, "messages": parsed.get("messages") or []}
 
 
+def get_session_raw(note_name):
+	"""Like get_session, but with no owner check -- for callers that have
+	already authorized access some other way (e.g. kashef_chat.api.collaborate
+	loading a conversation shared via a Kashef Chat Direct Message, where the
+	viewer is the message's recipient, not the Note's owner)."""
+	note = frappe.get_doc("Note", note_name)
+	parsed = parse_content(note.content) or {}
+	return {"name": note.name, "title": note.title, "messages": parsed.get("messages") or []}
+
+
 def list_sessions(user):
 	return frappe.get_all(
 		"Note",

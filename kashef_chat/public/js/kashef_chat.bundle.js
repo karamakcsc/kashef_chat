@@ -99,12 +99,28 @@
 			preview_audio: null,
 			preview_playing: false,
 		},
+		// Collaborate: internal messaging, separate from the AI assistant --
+		// dm_screen is which of the 3 internal "Message a colleague" screens
+		// is showing (inbox/new/thread); dm_other_user tracks who the
+		// thread screen is open with (so a realtime push knows whether to
+		// live-reload the open thread or just bump the unread badge/inbox
+		// preview); shared_view_message is the Kashef Chat Direct Message
+		// whose reference_note is being viewed read-only; dept_screen is
+		// which of "Send request to a department"'s 2 internal screens
+		// (list/new) is showing.
+		collab: {
+			dm_screen: "inbox",
+			dm_other_user: null,
+			shared_view_message: null,
+			dept_screen: "list",
+		},
 	};
 
 	let $launcher, $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
 	let $historyView, $historyList, $historySearchInput;
 	let $sendBtn, $activeTyping;
 	let $micBtn, $voicePanel;
+	let $collabMenu, $dmView, $shareView, $deptView, $sharedView;
 	let highlightTimeout;
 
 	function init() {
@@ -112,8 +128,36 @@
 			state.settings = r.message || {};
 			if (state.settings.enable_chat) {
 				build_widget();
+				handle_collab_deep_link();
 			}
 		});
+	}
+
+	// A Collaborate Notification Log entry's `link` points at
+	// /app?kashef_dm=<user> (a direct message/shared conversation) or
+	// /app?kashef_collab=1 (a department request) -- see
+	// kashef_chat.api.collaborate._dm_link -- rather than the raw doctype
+	// form, so clicking it actually opens kashef_chat with the relevant
+	// thread/view active. Consumes (removes) the param afterwards so a
+	// page refresh doesn't keep re-opening it.
+	function handle_collab_deep_link() {
+		const params = new URLSearchParams(window.location.search);
+		const dmUser = params.get("kashef_dm");
+		const openCollab = params.get("kashef_collab");
+		if (!dmUser && !openCollab) return;
+
+		if (dmUser) {
+			open_dm_thread_from_notification(dmUser);
+		} else {
+			open_panel();
+			open_collaborate_menu();
+		}
+
+		params.delete("kashef_dm");
+		params.delete("kashef_collab");
+		const qs = params.toString();
+		const new_url = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+		window.history.replaceState({}, "", new_url);
 	}
 
 	// "Ask Kashef" launcher tooltip text, same frappe.boot.lang check already
@@ -137,11 +181,17 @@
 						'<circle cx="12" cy="1.6" r="1" fill="currentColor"/>' +
 					"</svg>" +
 					// Sparkle badge -- signals "AI-powered" rather than a plain chat button.
+					// Bottom-right so the top-right corner stays free for the
+					// unread-count badge below (both would otherwise collide).
 					'<span class="kashef-chat-button-badge" aria-hidden="true">' +
 						'<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">' +
 							'<path d="M12 2c.4 3.2 1 5.4 2 6.4S17.6 9.6 20.8 10c-3.2.4-5.4 1-6.8 2.4S12 16.4 12 19.6c-.4-3.2-1-5.4-2.4-6.8S6.2 10.9 3.2 10c3-.4 5.2-1 6.6-2.4S11.6 5.2 12 2Z"/>' +
 						"</svg>" +
 					"</span>" +
+					// Unread-count badge -- hidden while 0, capped display text
+					// set by refresh_unread_badge(). Purely an overlay: the
+					// icon/sparkle above are untouched.
+					'<span class="kashef-chat-launcher-unread-badge" style="display:none;" aria-hidden="true"></span>' +
 				"</button>" +
 				'<span class="kashef-chat-launcher-tooltip">' + launcher_tooltip_text() + "</span>" +
 			"</div>"
@@ -149,6 +199,7 @@
 		$button = $launcher.find(".kashef-chat-button");
 
 		$panel = build_panel().appendTo("body");
+		init_collaborate();
 
 		$button.on("click", () => open_panel());
 	}
@@ -179,6 +230,10 @@
 					"</div>" +
 					'<button class="kashef-chat-icon-btn btn-history" title="' + __("Previous chats") + '">🕐</button>' +
 					'<button class="kashef-chat-icon-btn btn-new-chat" title="' + __("New chat") + '">✚</button>' +
+					'<button class="kashef-chat-icon-btn btn-collaborate" title="' + __("Collaborate") + '">' +
+						'<span class="kashef-chat-collab-icon">👥</span>' +
+						'<span class="kashef-chat-collab-badge" style="display:none;"></span>' +
+					"</button>" +
 					'<button class="kashef-chat-icon-btn btn-close-chat" title="' + __("Close") + '">✕</button>' +
 				"</div>" +
 				'<div class="kashef-chat-header kashef-chat-header-history" style="display:none;">' +
@@ -188,6 +243,12 @@
 					"</div>" +
 					'<button class="kashef-chat-icon-btn btn-history-new-chat" title="' + __("New chat") + '">✚</button>' +
 				"</div>" +
+				'<div class="kashef-chat-header kashef-chat-header-secondary" style="display:none;">' +
+					'<button class="kashef-chat-icon-btn btn-back-secondary" title="' + __("Back") + '">←</button>' +
+					'<div class="kashef-chat-header-text">' +
+						'<div class="kashef-chat-title kashef-chat-secondary-title"></div>' +
+					"</div>" +
+				"</div>" +
 				'<div class="kashef-chat-thread"></div>' +
 				'<div class="kashef-chat-history-view" style="display:none;">' +
 					'<div class="kashef-chat-history-search">' +
@@ -196,6 +257,11 @@
 					"</div>" +
 					'<div class="kashef-chat-history-list"></div>' +
 				"</div>" +
+				'<div class="kashef-chat-collab-menu" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-dm" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-share" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-dept" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-shared-view" style="display:none;"></div>' +
 				'<div class="kashef-chat-attachment-tray"></div>' +
 				'<div class="kashef-chat-footer">' +
 					'<select class="kashef-chat-provider-select" style="display:none;"></select>' +
@@ -224,6 +290,11 @@
 		$historyView = $p.find(".kashef-chat-history-view");
 		$historyList = $p.find(".kashef-chat-history-list");
 		$historySearchInput = $p.find(".kashef-chat-history-search-input");
+		$collabMenu = $p.find(".kashef-chat-collab-menu");
+		$dmView = $p.find(".kashef-chat-collab-dm");
+		$shareView = $p.find(".kashef-chat-collab-share");
+		$deptView = $p.find(".kashef-chat-collab-dept");
+		$sharedView = $p.find(".kashef-chat-collab-shared-view");
 		$sendBtn = $p.find(".kashef-chat-send-btn");
 		$micBtn = $p.find(".btn-mic");
 		$voicePanel = $p.find(".kashef-chat-voice-panel");
@@ -245,6 +316,17 @@
 		$p.find(".btn-history-new-chat").on("click", () => { start_new_chat(); show_view("chat"); });
 		$p.find(".btn-history").on("click", open_history_view);
 		$p.find(".btn-back-to-chat").on("click", () => show_view("chat"));
+		$p.find(".btn-collaborate").on("click", open_collaborate_menu);
+		$p.find(".btn-back-secondary").on("click", () => {
+			const target = SECONDARY_VIEWS[state.view];
+			const back = target ? target.back : "chat";
+			show_view(back);
+			// The menu itself was already built by open_collaborate_menu() --
+			// only its badges need to catch up with whatever got read while
+			// inside one of the 3 sub-screens (e.g. a DM thread that had
+			// unread messages when this back arrow was reached).
+			if (back === "collaborate") refresh_collaborate_menu_badges();
+		});
 		$historySearchInput.on("input", (e) => render_history_list(e.target.value));
 		$sendBtn.on("click", () => {
 			if (state.sending) cancel_current_generation();
@@ -309,15 +391,40 @@
 		});
 	}
 
+	// Every non-chat, non-history view shares one generic "secondary" header
+	// (back arrow + dynamic title) instead of five near-identical header
+	// blocks -- each entry says what title to show and which view its own
+	// back arrow returns to.
+	const SECONDARY_VIEWS = {
+		collaborate: { title: () => __("Collaborate"), back: "chat" },
+		dm: { title: () => __("Message a colleague"), back: "collaborate" },
+		share: { title: () => __("Share this conversation"), back: "collaborate" },
+		"department-request": { title: () => __("Send request to a department"), back: "collaborate" },
+		"shared-conversation": { title: () => __("Shared conversation"), back: "dm" },
+	};
+
 	function show_view(view) {
 		state.view = view;
 		const isHistory = view === "history";
-		$panel.find(".kashef-chat-header-chat").toggle(!isHistory);
+		const secondary = SECONDARY_VIEWS[view];
+
+		$panel.find(".kashef-chat-header-chat").toggle(view === "chat");
 		$panel.find(".kashef-chat-header-history").toggle(isHistory);
-		$thread.toggle(!isHistory);
+		$panel.find(".kashef-chat-header-secondary").toggle(!!secondary);
+		if (secondary) {
+			$panel.find(".kashef-chat-secondary-title").text(secondary.title());
+		}
+
+		$thread.toggle(view === "chat");
 		$historyView.toggle(isHistory);
-		$panel.find(".kashef-chat-footer").toggle(!isHistory);
-		$attachmentTray.toggle(!isHistory);
+		$collabMenu.toggle(view === "collaborate");
+		$dmView.toggle(view === "dm");
+		$shareView.toggle(view === "share");
+		$deptView.toggle(view === "department-request");
+		$sharedView.toggle(view === "shared-conversation");
+
+		$panel.find(".kashef-chat-footer").toggle(view === "chat");
+		$attachmentTray.toggle(view === "chat");
 	}
 
 	function open_history_view() {
@@ -882,6 +989,766 @@
 		}, 3000);
 	}
 
+	// --------------------------------------------------------------- collaborate
+
+	// Internal messaging -- colleague DMs, sharing an AI conversation, and
+	// department requests. Deliberately separate from the AI assistant
+	// chat/agent-loop above: plain Kashef Chat Direct Message / Kashef Chat
+	// Department Request records, no LLM involved, own API module
+	// (api/collaborate.py).
+
+	function init_collaborate() {
+		refresh_unread_badge();
+		if (frappe.realtime) {
+			frappe.realtime.on("kashef_chat_dm", on_incoming_dm);
+			// Department request notifications have no dedicated realtime
+			// event of their own -- they ride Frappe's own bell-icon
+			// channel (NotificationLog.after_insert publishes this same
+			// "notification" event), so listening here catches those too
+			// without needing a second custom event.
+			frappe.realtime.on("notification", () => {
+				refresh_unread_badge();
+				refresh_collaborate_menu_badges();
+			});
+		}
+	}
+
+	// One combined count (kashef_chat.api.collaborate.get_unread_count)
+	// drives two badges: the Collaborate header icon inside the open panel,
+	// and the floating launcher button's badge, visible when the panel is
+	// closed. Same count, different display caps -- the launcher badge is
+	// much smaller, so it caps at "9+" instead of "99+".
+	function refresh_unread_badge() {
+		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_count" }).then((r) => {
+			const n = r.message || 0;
+			set_badge($panel.find(".kashef-chat-collab-badge"), n, 99);
+			set_badge($launcher.find(".kashef-chat-launcher-unread-badge"), n, 9);
+		});
+	}
+
+	function set_badge($badge, n, cap) {
+		if (n > 0) {
+			$badge.text(n > cap ? cap + "+" : String(n)).show();
+		} else {
+			$badge.hide();
+		}
+	}
+
+	function on_incoming_dm(data) {
+		if (state.view === "dm" && state.collab.dm_screen === "thread" && state.collab.dm_other_user === data.sender) {
+			// Thread is open right now -- reload from the server so
+			// read-state and ordering stay authoritative instead of
+			// hand-appending a second copy of what the server already has.
+			load_dm_thread(data.sender);
+		} else {
+			// Clickable, not a dead-end toast -- same destination the
+			// Notification Log entry's own link (?kashef_dm=...) leads to.
+			const $alert = frappe.show_alert({
+				message: __("New message from {0}", [frappe.user.full_name(data.sender)]),
+				indicator: "blue",
+			});
+			$alert.css("cursor", "pointer").on("click", () => open_dm_thread_from_notification(data.sender));
+
+			if (state.view === "dm" && state.collab.dm_screen === "inbox") {
+				render_dm_view();
+			}
+		}
+		refresh_unread_badge();
+		refresh_collaborate_menu_badges();
+	}
+
+	// Shared entry point for both the realtime toast above and the
+	// ?kashef_dm=<user> deep link a Notification Log entry's own `link`
+	// routes back to (see handle_collab_deep_link) -- jumps straight to the
+	// thread, skipping the inbox list.
+	function open_dm_thread_from_notification(other_user) {
+		open_panel();
+		state.collab.dm_screen = "thread";
+		state.collab.dm_other_user = other_user;
+		show_view("dm");
+		render_dm_view();
+	}
+
+	function open_collaborate_menu() {
+		show_view("collaborate");
+		render_collaborate_menu();
+	}
+
+	function render_collaborate_menu() {
+		$collabMenu.empty();
+		// badge_key matches a key in get_unread_counts_breakdown()'s response
+		// -- refresh_collaborate_menu_badges() below fills these in without
+		// needing to rebuild the rows themselves.
+		const rows = [
+			{ icon: "💬", label: __("Message a colleague"), open: open_dm_view, badge_key: "dm" },
+			{ icon: "📤", label: __("Share this conversation"), open: open_share_view, badge_key: "share" },
+			{
+				icon: "💼",
+				label: __("Send request to a department"),
+				open: open_department_view,
+				badge_key: "department_request",
+			},
+		];
+		rows.forEach((row) => {
+			const $row = $(
+				'<div class="kashef-chat-collab-row">' +
+					'<span class="kashef-chat-collab-row-icon"></span>' +
+					'<span class="kashef-chat-collab-row-label"></span>' +
+					'<span class="kashef-chat-collab-row-badge" style="display:none;"></span>' +
+					'<span class="kashef-chat-collab-row-arrow">›</span>' +
+				"</div>"
+			).attr("data-badge-key", row.badge_key);
+			$row.find(".kashef-chat-collab-row-icon").text(row.icon);
+			$row.find(".kashef-chat-collab-row-label").text(row.label);
+			$row.on("click", row.open);
+			$collabMenu.append($row);
+		});
+
+		refresh_collaborate_menu_badges();
+	}
+
+	function refresh_collaborate_menu_badges() {
+		if (state.view !== "collaborate") return;
+		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_counts_breakdown" }).then((r) => {
+			const counts = r.message || {};
+			["dm", "share", "department_request"].forEach((key) => {
+				const $row = $collabMenu.find('[data-badge-key="' + key + '"]');
+				set_badge($row.find(".kashef-chat-collab-row-badge"), counts[key] || 0, 9);
+			});
+		});
+	}
+
+	// -------------------------------------------------- message a colleague
+
+	// Three internal DM screens, all inside the one "dm" show_view -- the
+	// header's own back arrow always returns to the Collaborate menu (see
+	// SECONDARY_VIEWS), while a small in-view back arrow moves between
+	// these three without leaving "dm":
+	//   inbox  -- list of existing threads (default landing screen) + a
+	//             "new message" button
+	//   new    -- the search-for-a-person screen (reached from "new
+	//             message"), same Link-control picker as before
+	//   thread -- the actual conversation + composer
+	let dmUserControl = null;
+
+	function open_dm_view() {
+		show_view("dm");
+		state.collab.dm_screen = "inbox";
+		render_dm_view();
+	}
+
+	function render_dm_view() {
+		$dmView.empty();
+		if (state.collab.dm_screen === "new") {
+			render_dm_picker();
+		} else if (state.collab.dm_screen === "thread") {
+			render_dm_thread_screen();
+		} else {
+			render_dm_inbox();
+		}
+	}
+
+	function render_dm_inbox() {
+		const $bar = $(
+			'<div class="kashef-chat-dm-inbox-bar">' +
+				'<div class="kashef-chat-dm-inbox-title"></div>' +
+				'<button class="kashef-chat-icon-btn kashef-chat-dm-new-btn" title="' + __("New message") + '">✎+</button>' +
+			"</div>"
+		);
+		$bar.find(".kashef-chat-dm-inbox-title").text(__("Messages"));
+		$bar.find(".kashef-chat-dm-new-btn").on("click", () => {
+			state.collab.dm_screen = "new";
+			render_dm_view();
+		});
+		$dmView.append($bar);
+
+		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($dmView);
+		$list.append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+
+		frappe.call({ method: "kashef_chat.api.collaborate.list_dm_threads" }).then((r) => {
+			// Bail if the user navigated away while this was in flight.
+			if (state.view !== "dm" || state.collab.dm_screen !== "inbox") return;
+			render_dm_inbox_list($list, r.message || []);
+		});
+	}
+
+	function render_dm_inbox_list($list, threads) {
+		$list.empty();
+
+		if (!threads.length) {
+			$list.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(
+					__('No messages yet. Tap "New message" to message a colleague.')
+				)
+			);
+			return;
+		}
+
+		threads.forEach((t) => $list.append(build_dm_inbox_row(t)));
+	}
+
+	function build_dm_inbox_row(thread) {
+		const unread = thread.unread_count > 0;
+		const full_name = frappe.user.full_name(thread.other_user);
+
+		const $row = $('<div class="kashef-chat-history-row kashef-chat-dm-inbox-row"></div>');
+		if (unread) $row.addClass("kashef-chat-dm-inbox-row-unread");
+
+		const $icon = $('<div class="kashef-chat-history-row-icon"></div>').text(frappe.get_abbr(full_name));
+		const $main = $('<div class="kashef-chat-history-row-main"></div>');
+		const $nameRow = $('<div class="kashef-chat-dm-inbox-name-row"></div>');
+		$('<span class="kashef-chat-history-row-title"></span>').text(full_name).appendTo($nameRow);
+		if (unread) {
+			$('<span class="kashef-chat-dm-unread-dot"></span>').appendTo($nameRow);
+		}
+		const $preview = $('<div class="kashef-chat-dm-inbox-preview"></div>').text(thread.last_message || "");
+		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
+			frappe.datetime.comment_when(thread.last_creation)
+		);
+		$main.append($nameRow, $preview, $time);
+		$row.append($icon, $main);
+
+		$row.on("click", () => {
+			state.collab.dm_screen = "thread";
+			state.collab.dm_other_user = thread.other_user;
+			render_dm_view();
+		});
+
+		return $row;
+	}
+
+	function render_dm_picker() {
+		const $bar = $('<div class="kashef-chat-dm-inbox-bar"></div>');
+		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back") + '">←</button>');
+		$back.on("click", () => {
+			state.collab.dm_screen = "inbox";
+			render_dm_view();
+		});
+		$bar.append($back, $('<div class="kashef-chat-dm-inbox-title"></div>').text(__("New message")));
+		$dmView.append($bar);
+
+		const $picker = $('<div class="kashef-chat-collab-picker"></div>').appendTo($dmView);
+		dmUserControl = frappe.ui.form.make_control({
+			parent: $picker,
+			df: {
+				fieldtype: "Link",
+				options: "User",
+				fieldname: "colleague",
+				label: __("To"),
+				placeholder: __("Search a colleague…"),
+				filters: { user_type: "System User", name: ["!=", frappe.session.user] },
+				onchange: function () {
+					const user = this.get_value();
+					if (user) {
+						state.collab.dm_screen = "thread";
+						state.collab.dm_other_user = user;
+						render_dm_view();
+					}
+				},
+			},
+			render_input: true,
+		});
+	}
+
+	function render_dm_thread_screen() {
+		const $bar = $('<div class="kashef-chat-dm-inbox-bar"></div>');
+		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back to messages") + '">←</button>');
+		$back.on("click", () => {
+			state.collab.dm_screen = "inbox";
+			render_dm_view();
+		});
+		$bar.append(
+			$back,
+			$('<div class="kashef-chat-dm-inbox-title"></div>').text(frappe.user.full_name(state.collab.dm_other_user))
+		);
+		$dmView.append($bar);
+
+		$('<div class="kashef-chat-dm-thread"></div>').appendTo($dmView);
+		const $composer = $(
+			'<div class="kashef-chat-dm-composer">' +
+				'<textarea class="kashef-chat-dm-input" rows="1" placeholder="' + __("Type a message…") + '" dir="auto"></textarea>' +
+				'<button class="kashef-chat-dm-send" title="' + __("Send") + '">➤</button>' +
+			"</div>"
+		).appendTo($dmView);
+
+		$composer.find(".kashef-chat-dm-send").on("click", send_current_dm);
+		$composer.find(".kashef-chat-dm-input").on("keydown", (e) => {
+			if (e.key === "Enter" && !e.shiftKey) {
+				e.preventDefault();
+				send_current_dm();
+			}
+		});
+
+		load_dm_thread(state.collab.dm_other_user);
+	}
+
+	function load_dm_thread(other_user) {
+		state.collab.dm_other_user = other_user;
+		const $threadEl = $dmView.find(".kashef-chat-dm-thread");
+		// The thread screen may no longer be the one on screen by the time
+		// this resolves (e.g. a realtime push for a thread the user has
+		// since navigated away from) -- nothing to render into.
+		if (!$threadEl.length) return;
+
+		$threadEl.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+
+		frappe
+			.call({ method: "kashef_chat.api.collaborate.get_thread", args: { other_user } })
+			.then((r) => {
+				render_dm_messages(r.message || []);
+				refresh_unread_badge();
+			});
+	}
+
+	function render_dm_messages(messages) {
+		const $threadEl = $dmView.find(".kashef-chat-dm-thread");
+		$threadEl.empty();
+
+		if (!messages.length) {
+			$threadEl.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(__("No messages yet. Say hello!"))
+			);
+			return;
+		}
+
+		messages.forEach((m) => $threadEl.append(build_dm_bubble(m)));
+		$threadEl.scrollTop($threadEl[0].scrollHeight);
+	}
+
+	function build_dm_bubble(m) {
+		const mine = m.sender === frappe.session.user;
+		const $bubble = $('<div class="kashef-chat-msg"></div>')
+			.addClass(mine ? "kashef-chat-msg-user" : "kashef-chat-msg-assistant")
+			.attr("dir", detect_dir(m.content || ""));
+
+		if (m.content) {
+			$('<div class="kashef-chat-msg-content"></div>').text(m.content).appendTo($bubble);
+		}
+
+		if (m.reference_note) {
+			const $card = $(
+				'<button class="kashef-chat-shared-convo-card">' +
+					'<span class="kashef-chat-shared-convo-icon">💬</span>' +
+					'<span class="kashef-chat-shared-convo-label"></span>' +
+				"</button>"
+			);
+			$card.find(".kashef-chat-shared-convo-label").text(__("View shared conversation"));
+			$card.on("click", () => open_shared_conversation(m.name));
+			$bubble.append($card);
+		}
+
+		return $bubble;
+	}
+
+	function send_current_dm() {
+		const other_user = state.collab.dm_other_user;
+		if (!other_user) return;
+
+		const $input = $dmView.find(".kashef-chat-dm-input");
+		const text = ($input.val() || "").trim();
+		if (!text) return;
+
+		$input.val("");
+		frappe
+			.call({
+				method: "kashef_chat.api.collaborate.send_direct_message",
+				args: { recipient: other_user, content: text },
+			})
+			.then(() => load_dm_thread(other_user))
+			.catch((e) => {
+				frappe.show_alert({
+					message: e && e.message ? e.message : __("Could not send message."),
+					indicator: "red",
+				});
+			});
+	}
+
+	function open_shared_conversation(message_name) {
+		state.collab.shared_view_message = message_name;
+		show_view("shared-conversation");
+		$sharedView.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+
+		frappe
+			.call({ method: "kashef_chat.api.collaborate.get_shared_conversation", args: { message_name } })
+			.then((r) => {
+				$sharedView.empty();
+				const messages = (r.message && r.message.messages) || [];
+				if (!messages.length) {
+					$sharedView.append(
+						$('<div class="kashef-chat-history-empty"></div>').text(
+							__("This conversation has no messages.")
+						)
+					);
+					return;
+				}
+				// No `index` passed -- read-only, no edit/regenerate/copy
+				// action rows, and rendered into $sharedView rather than the
+				// live $thread so it can never collide with the real session.
+				messages.forEach((m) => render_message(m.r, m.t, m.at, undefined, $sharedView));
+			})
+			.catch((e) => {
+				$sharedView.append(
+					$('<div class="kashef-chat-error"></div>').text(
+						e && e.message ? e.message : __("Could not load this conversation.")
+					)
+				);
+			});
+	}
+
+	// -------------------------------------------------- share conversation
+
+	let shareUserControl = null;
+	let shareDeptControl = null;
+	let shareRecipientType = "User";
+
+	function open_share_view() {
+		show_view("share");
+		render_share_view();
+	}
+
+	function render_share_view() {
+		$shareView.empty();
+
+		if (!state.current_session || !state.has_messages) {
+			$shareView.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(
+					__("Start a conversation first, then you can share it from here.")
+				)
+			);
+			return;
+		}
+
+		try {
+			shareRecipientType = "User";
+			const $toggle = $(
+				'<div class="kashef-chat-share-type-toggle">' +
+					'<button type="button" class="kashef-chat-share-type-btn kashef-chat-share-type-user kashef-chat-active">' +
+						__("Colleague") +
+					"</button>" +
+					'<button type="button" class="kashef-chat-share-type-btn kashef-chat-share-type-dept">' +
+						__("Department") +
+					"</button>" +
+				"</div>"
+			).appendTo($shareView);
+
+			const $userWrap = $('<div class="kashef-chat-collab-picker"></div>').appendTo($shareView);
+			const $deptWrap = $('<div class="kashef-chat-collab-picker" style="display:none;"></div>').appendTo(
+				$shareView
+			);
+
+			shareUserControl = frappe.ui.form.make_control({
+				parent: $userWrap,
+				df: {
+					fieldtype: "Link",
+					options: "User",
+					fieldname: "share_user",
+					label: __("Colleague"),
+					placeholder: __("Search a colleague…"),
+					filters: { user_type: "System User", name: ["!=", frappe.session.user] },
+				},
+				render_input: true,
+			});
+			shareUserControl.refresh();
+
+			shareDeptControl = frappe.ui.form.make_control({
+				parent: $deptWrap,
+				df: {
+					fieldtype: "Link",
+					options: "Department",
+					fieldname: "share_department",
+					label: __("Department"),
+					placeholder: __("Search a department…"),
+				},
+				render_input: true,
+			});
+			shareDeptControl.refresh();
+
+			const $note = $(
+				'<textarea class="kashef-chat-share-note" rows="2" placeholder="' + __("Optional note…") + '" dir="auto"></textarea>'
+			).appendTo($shareView);
+			const $submitBtn = $('<button class="kashef-chat-collab-submit"></button>')
+				.text(__("Share"))
+				.appendTo($shareView);
+			const $status = $('<div class="kashef-chat-collab-status"></div>').appendTo($shareView);
+
+			$toggle.find(".kashef-chat-share-type-user").on("click", () => {
+				shareRecipientType = "User";
+				$toggle.find(".kashef-chat-share-type-btn").removeClass("kashef-chat-active");
+				$toggle.find(".kashef-chat-share-type-user").addClass("kashef-chat-active");
+				$userWrap.show();
+				$deptWrap.hide();
+			});
+			$toggle.find(".kashef-chat-share-type-dept").on("click", () => {
+				shareRecipientType = "Department";
+				$toggle.find(".kashef-chat-share-type-btn").removeClass("kashef-chat-active");
+				$toggle.find(".kashef-chat-share-type-dept").addClass("kashef-chat-active");
+				$userWrap.hide();
+				$deptWrap.show();
+			});
+
+			$submitBtn.on("click", () => {
+				let recipient;
+				try {
+					recipient = shareRecipientType === "User" ? shareUserControl.get_value() : shareDeptControl.get_value();
+				} catch (err) {
+					console.error("kashef_chat: share recipient field read failed", err);
+					$status.addClass("kashef-chat-collab-status-error").text(__("Something went wrong reading this form. Check the browser console."));
+					return;
+				}
+
+				if (!recipient) {
+					$status.addClass("kashef-chat-collab-status-error").text(__("Please choose a recipient."));
+					return;
+				}
+				$submitBtn.prop("disabled", true);
+				frappe
+					.call({
+						method: "kashef_chat.api.collaborate.share_conversation",
+						args: {
+							session_name: state.current_session,
+							recipient_type: shareRecipientType,
+							recipient,
+							note: $note.val(),
+						},
+					})
+					.then(() => {
+						$status.removeClass("kashef-chat-collab-status-error").text(__("Conversation shared."));
+						setTimeout(() => show_view("collaborate"), 900);
+					})
+					.catch((e) => {
+						$submitBtn.prop("disabled", false);
+						console.error("kashef_chat: share_conversation failed", e);
+						$status
+							.addClass("kashef-chat-collab-status-error")
+							.text(e && e.message ? e.message : __("Could not share this conversation."));
+					});
+			});
+		} catch (err) {
+			// Same class of failure fixed for "Send request to a department"
+			// last time: frappe.ui.form.make_control for the Department
+			// field (a tree doctype, with its own extra Link-control code
+			// paths) throwing here would otherwise abort silently before
+			// the Share button ever exists -- exactly what "not working"
+			// looks like with zero visible error. Log + show something
+			// concrete instead of a dead screen.
+			console.error("kashef_chat: could not build the share form", err);
+			$shareView.append(
+				$('<div class="kashef-chat-error"></div>').text(
+					__("Could not load this form. Check the browser console for details and let us know.")
+				)
+			);
+		}
+	}
+
+	// --------------------------------------------- department request
+
+	// Same list-then-compose pattern as "Message a colleague": opening
+	// "Send request to a department" first shows requests relevant to this
+	// user (raised by them, or addressed to a department they belong to),
+	// each with a hyperlink to that record's real Desk form (opened in a
+	// new tab) since there's no custom in-widget detail view for it -- a
+	// "+" button leads to the original compose form instead of it being
+	// the default landing screen.
+	let deptRequestControl = null;
+
+	function open_department_view() {
+		show_view("department-request");
+		state.collab.dept_screen = "list";
+		render_department_view();
+		// No per-request detail screen exists to "read" one from -- opening
+		// this screen is the closest equivalent, so it clears department
+		// requests' contribution to the unread badge the same way opening a
+		// specific DM thread clears that thread's contribution.
+		frappe.call({ method: "kashef_chat.api.collaborate.mark_department_notifications_read" }).then(() => {
+			refresh_unread_badge();
+		});
+	}
+
+	function render_department_view() {
+		$deptView.empty();
+		if (state.collab.dept_screen === "new") {
+			render_department_form();
+		} else {
+			render_department_list();
+		}
+	}
+
+	function department_request_form_link(name) {
+		return "/app/kashef-chat-department-request/" + encodeURIComponent(name);
+	}
+
+	function render_department_list() {
+		const $bar = $(
+			'<div class="kashef-chat-dm-inbox-bar">' +
+				'<div class="kashef-chat-dm-inbox-title"></div>' +
+				'<button class="kashef-chat-icon-btn kashef-chat-dm-new-btn" title="' + __("New request") + '">✎+</button>' +
+			"</div>"
+		);
+		$bar.find(".kashef-chat-dm-inbox-title").text(__("Department requests"));
+		$bar.find(".kashef-chat-dm-new-btn").on("click", () => {
+			state.collab.dept_screen = "new";
+			render_department_view();
+		});
+		$deptView.append($bar);
+
+		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($deptView);
+		$list.append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+
+		frappe
+			.call({ method: "kashef_chat.api.collaborate.list_my_department_requests" })
+			.then((r) => {
+				if (state.view !== "department-request" || state.collab.dept_screen !== "list") return;
+				render_department_request_rows($list, r.message || []);
+			})
+			.catch((e) => {
+				console.error("kashef_chat: list_my_department_requests failed", e);
+				$list.empty().append(
+					$('<div class="kashef-chat-error"></div>').text(
+						e && e.message ? e.message : __("Could not load department requests.")
+					)
+				);
+			});
+	}
+
+	function render_department_request_rows($list, requests) {
+		$list.empty();
+
+		if (!requests.length) {
+			$list.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(
+					__('No department requests yet. Tap "New request" to send one.')
+				)
+			);
+			return;
+		}
+
+		requests.forEach((req) => $list.append(build_department_request_row(req)));
+	}
+
+	function build_department_request_row(req) {
+		const $row = $('<div class="kashef-chat-history-row kashef-chat-dept-request-row"></div>');
+
+		const $icon = $('<div class="kashef-chat-history-row-icon"></div>').text("💼");
+		const $main = $('<div class="kashef-chat-history-row-main"></div>');
+		const $titleRow = $('<div class="kashef-chat-dm-inbox-name-row"></div>');
+		$('<span class="kashef-chat-history-row-title"></span>').text(req.subject || "").appendTo($titleRow);
+		$('<span class="kashef-chat-dept-request-status"></span>')
+			.addClass("kashef-chat-dept-request-status-" + (req.status || "Open").toLowerCase().replace(/\s+/g, "-"))
+			.text(__(req.status || "Open"))
+			.appendTo($titleRow);
+		const $meta = $('<div class="kashef-chat-dm-inbox-preview"></div>').text(
+			__("From {0} · {1}", [frappe.user.full_name(req.raised_by), req.department])
+		);
+		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
+			frappe.datetime.comment_when(req.creation)
+		);
+		$main.append($titleRow, $meta, $time);
+
+		// A real <a> (not a JS window.open call) so browser new-tab/
+		// middle-click/right-click behavior all work normally.
+		const $open = $(
+			'<a class="kashef-chat-dept-request-open" target="_blank" rel="noopener" title="' +
+				__("Open") +
+				'">↗</a>'
+		).attr("href", department_request_form_link(req.name));
+
+		$row.append($icon, $main, $open);
+		return $row;
+	}
+
+	function render_department_form() {
+		const $bar = $('<div class="kashef-chat-dm-inbox-bar"></div>');
+		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back") + '">←</button>');
+		$back.on("click", () => {
+			state.collab.dept_screen = "list";
+			render_department_view();
+		});
+		$bar.append($back, $('<div class="kashef-chat-dm-inbox-title"></div>').text(__("New request")));
+		$deptView.append($bar);
+
+		let $status;
+		try {
+			const $deptWrap = $('<div class="kashef-chat-collab-picker"></div>').appendTo($deptView);
+			deptRequestControl = frappe.ui.form.make_control({
+				parent: $deptWrap,
+				df: {
+					fieldtype: "Link",
+					options: "Department",
+					fieldname: "department",
+					label: __("Department"),
+					placeholder: __("Search a department…"),
+				},
+				render_input: true,
+			});
+			deptRequestControl.refresh();
+
+			const $subject = $(
+				'<input type="text" class="kashef-chat-dept-subject" placeholder="' + __("Subject") + '" dir="auto">'
+			).appendTo($deptView);
+			const $message = $(
+				'<textarea class="kashef-chat-dept-message" rows="4" placeholder="' +
+					__("Describe your request…") +
+					'" dir="auto"></textarea>'
+			).appendTo($deptView);
+			const $submitBtn = $('<button class="kashef-chat-collab-submit"></button>')
+				.text(__("Send request"))
+				.appendTo($deptView);
+			$status = $('<div class="kashef-chat-collab-status"></div>').appendTo($deptView);
+
+			$submitBtn.on("click", () => {
+				let department, subject, message;
+				try {
+					department = deptRequestControl.get_value();
+					subject = ($subject.val() || "").trim();
+					message = ($message.val() || "").trim();
+				} catch (err) {
+					// Surface it instead of the click silently doing nothing --
+					// see the render-time try/catch below for why this exists.
+					console.error("kashef_chat: department request field read failed", err);
+					$status.addClass("kashef-chat-collab-status-error").text(__("Something went wrong reading this form. Check the browser console."));
+					return;
+				}
+
+				if (!department || !subject || !message) {
+					$status.removeClass().addClass("kashef-chat-collab-status kashef-chat-collab-status-error").text(__("Please fill in all fields."));
+					return;
+				}
+				$submitBtn.prop("disabled", true);
+				frappe
+					.call({
+						method: "kashef_chat.api.collaborate.send_department_request",
+						args: { department, subject, message },
+					})
+					.then(() => {
+						$status.removeClass().addClass("kashef-chat-collab-status").text(__("Request sent."));
+						state.collab.dept_screen = "list";
+						setTimeout(() => render_department_view(), 900);
+					})
+					.catch((e) => {
+						$submitBtn.prop("disabled", false);
+						console.error("kashef_chat: send_department_request failed", e);
+						$status
+							.removeClass()
+							.addClass("kashef-chat-collab-status kashef-chat-collab-status-error")
+							.text(e && e.message ? e.message : __("Could not send this request."));
+					});
+			});
+		} catch (err) {
+			// frappe.ui.form.make_control (Department is a tree doctype, which
+			// has its own extra Link-control behavior) failing here would
+			// otherwise abort silently before the Send button ever exists --
+			// this is exactly what "clicking Send does nothing" looks like
+			// if the button itself was never created. Log + show something
+			// concrete instead of a dead screen.
+			console.error("kashef_chat: could not build the department request form", err);
+			$deptView.append(
+				$('<div class="kashef-chat-error"></div>').text(
+					__("Could not load this form. Check the browser console for details and let us know.")
+				)
+			);
+		}
+	}
+
 	// --------------------------------------------------------------------- voice
 
 	// Ported from the mobile app's toggleRecord()/_buildRecordingReview()/
@@ -1231,7 +2098,13 @@
 		$thread.append($group);
 	}
 
-	function render_message(role, text, attachments, index) {
+	// $target defaults to the live AI chat thread; the read-only shared-
+	// conversation viewer (open_shared_conversation) passes its own
+	// container instead, so a shared conversation's messages never mix into
+	// -- or, since no `index` is passed there, never sprout edit/regenerate
+	// controls against -- the viewer's own live thread/session.
+	function render_message(role, text, attachments, index, $target) {
+		$target = $target || $thread;
 		const side = role === "user" ? "kashef-chat-msg-user" : "kashef-chat-msg-assistant";
 		const $msg = $('<div class="kashef-chat-msg ' + side + '"></div>').attr("dir", detect_dir(text || ""));
 		if (typeof index === "number") $msg.attr("data-msg-index", index);
@@ -1258,7 +2131,7 @@
 			$msg.append(build_assistant_actions(text || "", index));
 		}
 
-		$thread.append($msg);
+		$target.append($msg);
 		return $msg;
 	}
 

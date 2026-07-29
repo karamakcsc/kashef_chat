@@ -77,11 +77,12 @@
 	pointer-events: none;
 }
 
-// Small white "AI-powered" sparkle badge, overlapping the button's
-// top-right corner like a notification badge.
+// Small white "AI-powered" sparkle badge -- bottom-right corner (moved off
+// top-right, which the unread-count badge below now owns, so the two never
+// collide).
 .kashef-chat-button-badge {
 	position: absolute;
-	top: -3px;
+	bottom: -3px;
 	right: -3px;
 	width: 18px;
 	height: 18px;
@@ -92,6 +93,35 @@
 	align-items: center;
 	justify-content: center;
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+	pointer-events: none;
+}
+
+// Red unread-count badge -- top-right corner, purely an overlay on top of
+// the existing icon/sparkle (neither is touched). Sized as a percentage of
+// the button's own box (its containing block) rather than fixed px, so it
+// stays proportionate -- and doesn't creep over the icon underneath -- if
+// the launcher's own size ever changes (e.g. a smaller-screen breakpoint),
+// with a small px cap so it can't balloon past a sane size either way.
+.kashef-chat-launcher-unread-badge {
+	position: absolute;
+	top: -15%;
+	right: -15%;
+	min-width: 34%;
+	height: 34%;
+	max-width: 20px;
+	max-height: 20px;
+	padding: 0 4px;
+	box-sizing: border-box;
+	border-radius: 999px;
+	background: var(--red-500, #e03636);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-shadow: 0 0 0 2px #fff;
 	pointer-events: none;
 }
 
@@ -362,6 +392,401 @@
 	.kashef-chat-history-confirm-cancel {
 		background: var(--control-bg);
 		color: var(--text-color);
+	}
+}
+
+// ---------------------------------------------------------- collaborate
+
+// Header icon + unread badge. `.kashef-chat-icon-btn` already gives the
+// button its base look (see near the top of this file); this just adds the
+// positioning context for the badge and the badge itself.
+.btn-collaborate {
+	position: relative;
+}
+
+.kashef-chat-collab-badge {
+	position: absolute;
+	top: 2px;
+	right: 2px;
+	min-width: 14px;
+	height: 14px;
+	padding: 0 3px;
+	border-radius: 7px;
+	background: var(--red-500, #e03636);
+	color: #fff;
+	font-size: 9px;
+	line-height: 14px;
+	text-align: center;
+	pointer-events: none;
+}
+
+// The generic secondary header (Collaborate + its 3 sub-screens) reuses the
+// exact same header/icon-btn/title classes as History's own header, so it
+// automatically matches -- nothing dedicated needed beyond what's already
+// defined for .kashef-chat-header/.kashef-chat-icon-btn/.kashef-chat-title.
+
+.kashef-chat-collab-menu {
+	flex: 1;
+	overflow-y: auto;
+	padding: 8px 4px;
+}
+
+// Same row look as a History entry (icon chip + label + trailing affordance).
+.kashef-chat-collab-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 8px;
+	border-radius: 8px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--control-bg);
+	}
+}
+
+.kashef-chat-collab-row-icon {
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	background: var(--control-bg);
+	color: var(--text-light);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+	flex-shrink: 0;
+}
+
+.kashef-chat-collab-row-label {
+	flex: 1;
+	font-size: 13px;
+	color: var(--text-color);
+}
+
+.kashef-chat-collab-row-badge {
+	flex-shrink: 0;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 5px;
+	border-radius: 8px;
+	background: var(--red-500, #e03636);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 16px;
+	text-align: center;
+}
+
+.kashef-chat-collab-row-arrow {
+	color: var(--text-muted);
+	font-size: 14px;
+}
+
+// Shared layout for the 3 sub-screens (message/share/department-request).
+.kashef-chat-collab-dm,
+.kashef-chat-collab-share,
+.kashef-chat-collab-dept,
+.kashef-chat-collab-shared-view {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow-y: auto;
+}
+
+.kashef-chat-collab-shared-view {
+	padding: 12px;
+	gap: 8px;
+}
+
+// Wraps a real frappe.ui.form Link control (User/Department search-as-you-
+// type, the same control a Link field uses anywhere else in Desk) -- Desk's
+// own form CSS already styles the input/label consistently with the rest
+// of the app, this just fits it into the panel's narrower width and
+// compact type scale.
+.kashef-chat-collab-picker {
+	padding: 10px 12px 0;
+
+	.control-label {
+		font-size: 12px;
+		color: var(--text-muted);
+	}
+
+	input {
+		font-size: 13px;
+	}
+}
+
+// Bar at the top of the DM inbox/picker/thread screens -- title (or a back
+// arrow + title once inside a specific thread) plus a trailing action.
+// Reuses .kashef-chat-header's own look so it reads as part of the same
+// panel chrome rather than a separate component.
+.kashef-chat-dm-inbox-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	flex-shrink: 0;
+	border-bottom: 1px solid var(--border-color);
+}
+
+.kashef-chat-dm-inbox-title {
+	flex: 1;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-color);
+}
+
+.kashef-chat-dm-new-btn {
+	font-size: 16px;
+	line-height: 1;
+}
+
+.kashef-chat-dm-inbox-list {
+	flex: 1;
+	overflow-y: auto;
+	padding: 4px 4px 8px;
+}
+
+// Same row shape as a History entry -- .kashef-chat-history-row/-row-icon/
+// -row-title/-row-time are all reused as-is; this only adds what's unique
+// to a DM thread preview (the message snippet + the unread dot/weight).
+.kashef-chat-dm-inbox-row-unread {
+	.kashef-chat-history-row-title {
+		font-weight: 700;
+	}
+}
+
+.kashef-chat-dm-inbox-name-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.kashef-chat-dm-unread-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--blue-600, #007be0);
+	flex-shrink: 0;
+}
+
+.kashef-chat-dm-inbox-preview {
+	font-size: 12px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+// Department request rows reuse the same .kashef-chat-history-row/
+// -dm-inbox-* shapes as the DM inbox list; this only adds what's unique to
+// a request -- the status chip and the "open in a new tab" link, since
+// there's no in-widget detail view for it.
+.kashef-chat-dept-request-row {
+	align-items: flex-start;
+}
+
+.kashef-chat-dept-request-status {
+	flex-shrink: 0;
+	font-size: 10px;
+	font-weight: 600;
+	padding: 1px 7px;
+	border-radius: 9px;
+	background: var(--control-bg);
+	color: var(--text-muted);
+}
+
+.kashef-chat-dept-request-status-open {
+	background: var(--bg-light-blue, #eaf3fc);
+	color: var(--text-on-light-blue, #1b4c7a);
+}
+
+.kashef-chat-dept-request-status-in-progress {
+	background: var(--bg-light-yellow, #fdf3d8);
+	color: var(--text-on-yellow, #8a5a00);
+}
+
+.kashef-chat-dept-request-status-closed {
+	background: var(--bg-light-gray, var(--control-bg));
+	color: var(--text-muted);
+}
+
+.kashef-chat-dept-request-open {
+	flex-shrink: 0;
+	align-self: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--text-muted);
+	font-size: 14px;
+	text-decoration: none;
+
+	&:hover {
+		background: var(--control-bg);
+		color: var(--text-color);
+	}
+}
+
+.kashef-chat-dm-thread {
+	flex: 1;
+	overflow-y: auto;
+	padding: 8px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.kashef-chat-dm-composer {
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+	margin: 8px 12px 12px;
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 20px;
+	padding: 4px 6px;
+	flex-shrink: 0;
+}
+
+.kashef-chat-dm-input {
+	flex: 1;
+	min-width: 0;
+	resize: none;
+	border: none;
+	background: transparent;
+	outline: none;
+	box-shadow: none;
+	font-size: 13px;
+	padding: 6px 4px;
+	max-height: 72px;
+	color: var(--text-color);
+}
+
+.kashef-chat-dm-send {
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	border: none;
+	background: var(--blue-600, #007be0);
+	color: var(--text-on-gray, #fff);
+	cursor: pointer;
+	flex-shrink: 0;
+	font-size: 12px;
+
+	&:hover {
+		filter: brightness(1.15);
+	}
+}
+
+// A shared-conversation reference sitting inside a DM bubble -- a small
+// pill button, not a plain link, so it reads as its own tappable card.
+.kashef-chat-shared-convo-card {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 6px;
+	padding: 6px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--border-color);
+	background: var(--fg-color, var(--card-bg, transparent));
+	color: inherit;
+	font-size: 12px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
+	}
+}
+
+.kashef-chat-share-type-toggle {
+	display: flex;
+	gap: 6px;
+	margin: 10px 12px 0;
+}
+
+.kashef-chat-share-type-btn {
+	flex: 1;
+	padding: 6px 10px;
+	border-radius: 14px;
+	border: 1px solid var(--border-color);
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 12px;
+	cursor: pointer;
+
+	&.kashef-chat-active {
+		background: var(--blue-600, #007be0);
+		border-color: var(--blue-600, #007be0);
+		color: var(--text-on-gray, #fff);
+	}
+}
+
+.kashef-chat-share-note,
+.kashef-chat-dept-message {
+	margin: 10px 12px 0;
+	resize: none;
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 13px;
+	font-family: inherit;
+	padding: 8px 10px;
+	outline: none;
+
+	&:focus {
+		border-color: var(--primary);
+	}
+}
+
+.kashef-chat-dept-subject {
+	margin: 10px 12px 0;
+	box-sizing: border-box;
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 13px;
+	padding: 8px 10px;
+	outline: none;
+
+	&:focus {
+		border-color: var(--primary);
+	}
+}
+
+.kashef-chat-collab-submit {
+	margin: 12px 12px 0;
+	padding: 8px 14px;
+	border-radius: 18px;
+	border: none;
+	background: var(--blue-600, #007be0);
+	color: var(--text-on-gray, #fff);
+	font-size: 13px;
+	cursor: pointer;
+
+	&:hover:not(:disabled) {
+		filter: brightness(1.15);
+	}
+
+	&:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
+	}
+}
+
+.kashef-chat-collab-status {
+	margin: 8px 12px 0;
+	font-size: 12px;
+	color: var(--text-muted);
+
+	&.kashef-chat-collab-status-error {
+		color: var(--alert-text-danger, #a11);
 	}
 }
 

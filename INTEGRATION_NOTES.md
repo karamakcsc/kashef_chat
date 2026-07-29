@@ -795,3 +795,379 @@ button is already visible (`enable_chat` defaults to on) but attempting to
 chat fails with a clear "No enabled LLM provider is configured" error until
 a System Manager adds a provider row -- this is the expected, intentional
 manual step, not a gap.
+
+## Collaborate: internal messaging alongside the AI assistant
+
+A new header icon (👥, next to history/new-chat/close) opens a "Collaborate"
+menu -- three rows, each its own screen with its own back arrow -- for
+plain internal messaging that has nothing to do with the AI assistant:
+messaging a colleague directly, sharing the current AI conversation with a
+colleague or a department, and raising a request against a department.
+Deliberately separate code from the agent loop: its own doctypes, its own
+`api/collaborate.py`, no LLM involved anywhere in this feature.
+
+**Navigation**: reuses the exact full-body-swap pattern History already
+established (`show_view(view)` toggles which header/body pair is visible),
+extended with one addition rather than four near-duplicate ones: a single
+generic `.kashef-chat-header-secondary` (back arrow + dynamic title) shared
+by Collaborate's menu and all three sub-screens, driven by a small
+`SECONDARY_VIEWS` map that says what title to show and which view its own
+back arrow returns to (`dm`/`share`/`department-request` all point back at
+`collaborate`; `collaborate` points back at `chat`; the read-only shared-
+conversation viewer, reached from inside a DM thread, points back at `dm`
+so it returns to the same open thread rather than the menu).
+
+**Two new doctypes** (`kashef_chat/kashef_chat/doctype/`):
+- `Kashef Chat Direct Message`: `sender`/`recipient` (Link User),
+  `content` (Text), `reference_note` (Link Note, set only when the message
+  was created via "Share this conversation"), `read` (Check).
+- `Kashef Chat Department Request`: `department` (Link Department),
+  `subject`/`message`, `raised_by` (Link User), `status` (Open/In
+  Progress/Closed).
+
+Both grant the `All` role a broad DocType-level read/write/create (so the
+normal Frappe permission gate doesn't reject everyone up front) and narrow
+it to the actual owner(s) per row via `permission_query_conditions` +
+`has_permission` hooks in `kashef_chat/collaborate/permissions.py` --
+the same two-hook pattern `frappe.desk.doctype.notification_log` itself
+uses for "only see your own notifications". Direct messages: visible to
+`sender`/`recipient`. Department requests: visible to `raised_by` and to
+whoever the department resolves to (see below). System Manager sees
+everything in both, same as any other doctype.
+
+**Verified the permission boundary actually holds**, not just that the SQL
+looks right: `frappe.get_doc()`/`frappe.get_all()` deliberately skip
+permission checks (that's the documented difference between `get_all` and
+`get_list`, and between a bare `get_doc()` and `doc.check_permission()`) --
+an early pass of this test used those and got a false "leak" that turned
+out to be the test bypassing permissions itself, not a real hole. Redone
+against the same entry points Desk/REST actually use
+(`frappe.get_list`/`doc.check_permission("read")`), a real throwaway
+outsider user was confirmed blocked from: reading another pair's Direct
+Message doc directly, listing it via `get_list`, loading a shared
+conversation's Note content via `get_shared_conversation`, reading a
+Department Request outside their own department, and listing it. All via
+`bench execute` against real data (not mocked), cleaned up after.
+
+**Department -> User resolution** (`kashef_chat/collaborate/department.py`)
+was the one part of this spec that needed checking against this actual
+install rather than assumed, per the task's own instruction. Checked the
+`Department` doctype's real meta on this site: `department_name`,
+`parent_department`, `company`, `is_group`, `disabled`, `lft`/`rgt` --
+no head/approver field of any kind. The `Department Approver` child table
+(and the `leave_approvers`/`expense_approvers`/`shift_request_approver`
+Table fields that would point at it) ships with the separate `hrms` app,
+not `erpnext` -- and `hrms`, while present in this bench's `apps/` folder,
+is **not installed on this site** (`bench list-apps` only shows frappe,
+erpnext, frappe_assistant_core, kashef_chat), so those fields don't exist
+here regardless. `Employee.department` + `Employee.user_id` do exist
+unconditionally, though -- both are core fields on erpnext's own Employee
+doctype (`erpnext/setup/doctype/employee`, module "Setup"), no hrms
+dependency. So a department resolves to the Users linked to it through
+active Employee records, not through a head-of-department field that isn't
+there. Two functions: `resolve_department_users` (all of them, used to
+notify everyone in the department about a new request) and
+`resolve_department_primary_user` (one deterministic pick -- the
+earliest-created linked Employee -- for "share conversation", whose
+`Kashef Chat Direct Message.recipient` is a single field, not a list).
+This is a documented stand-in for a real head-of-department field, not a
+guess at one that doesn't exist. At the time of writing this site has zero
+Employee records at all, so both functions currently return
+empty/`None` for every department -- verified that this fails loudly
+("Department {0} has no linked employee with a user account to receive
+this") rather than silently, then re-verified end-to-end by inserting a
+temporary Employee record, confirming resolution + share + notification
+all worked, and deleting it again.
+
+**Department request notifications** reuse Frappe's own bell-icon
+Notification Log (`frappe.desk.doctype.notification_log.enqueue_create_notification`)
+rather than a custom notification UI, exactly as asked -- `type: "Alert"`
+(the generic catch-all; Mention/Assignment/Share don't fit), `link` pointed
+at the request's own Desk form. This enqueues a background job by default
+(`enqueue_after_commit`) -- confirmed real end-to-end delivery by setting
+`frappe.in_test = True` for the call (the same flag Frappe's own test
+suite uses to make `enqueue_create_notification` run synchronously via
+`now=True` instead of queuing), not by assuming the async path works.
+
+**Direct messages get a separate live-update channel** from the
+Notification Log bell: `frappe.publish_realtime("kashef_chat_dm", ...,
+user=recipient)`, since a DM is a conversation the recipient may have open
+in their own panel right now, not a fire-and-forget alert. If their DM view
+is already open with that same sender, the panel just reloads the thread
+from the server (authoritative read-state/ordering) instead of hand-
+appending; otherwise it's a `frappe.show_alert` and an unread-count bump.
+The unread badge itself (on the Collaborate header icon) is a real
+server-side count (`get_unread_count`), refetched on load and after every
+realtime push -- not a client-side guess that could drift.
+
+**User/Department pickers reuse real Frappe Link controls**
+(`frappe.ui.form.make_control({df: {fieldtype: "Link", options: "User" /
+"Department", ...}, render_input: true})`) instead of a hand-rolled search
+box -- the same search-as-you-type mechanism (`frappe.desk.search.search_link`
+under the hood) and the same visual field styling as a Link field anywhere
+else in Desk, for free. Colleague pickers filter
+`{user_type: "System User", name: ["!=", frappe.session.user]}`, the same
+filter Frappe's own "Share with" dialog
+(`frappe/public/js/frappe/form/sidebar/share.js`) uses for its user picker.
+
+**Shared-conversation read-only viewer**: `render_message()` gained one
+optional 5th parameter, `$target` (defaults to the live `$thread`), so the
+exact same rendering path History/the live chat already use (tables,
+charts, `<open_document>`, inline images, RTL-per-bubble) can render into a
+separate, throwaway container for a conversation someone else shared,
+without ever touching the real session thread. Called with no `index`
+argument there, so it never sprouts edit/regenerate/copy action rows
+against a conversation the viewer doesn't own. Backing read is
+`notes_store.get_session_raw(note_name)` -- the existing `get_session`
+enforces owner-or-System-Manager, which would wrongly reject the message's
+*recipient* (not the Note's owner); authorization for this path already
+happened one layer up, via the Direct Message doc's own
+`has_permission` check in `get_shared_conversation`.
+
+## Fix: DM recipients had no way to actually read a message
+
+Reported gap: a colleague DM (or a shared conversation, or a department
+request) generated a realtime signal / bell notification, but nothing
+inside kashef_chat let the recipient open and read it -- "Message a
+colleague" always dropped straight into the blank search-for-a-person
+screen (no way to see existing threads), and a Notification Log entry's
+`link` pointed at the raw doctype form, not at kashef_chat itself.
+
+**"Message a colleague" now has an inbox**, same list-then-detail pattern
+as History: `list_dm_threads()` (new, `api/collaborate.py`) groups every
+message the current user sent or received by the other participant
+(Python-side grouping over one query, not a SQL `GROUP BY` -- this is
+plain internal-chat volume, not a scale that needs it) and returns one row
+per thread -- other user, last-message preview (falls back to "Shared a
+conversation" when the last message is a share with no note text),
+last-activity timestamp, and an unread count. The DM screen
+(`kashef_chat.bundle.js`) got three internal states under the one `"dm"`
+show_view (`dm_screen: "inbox" | "new" | "thread"`, a small in-view back
+arrow moves between them without leaving `"dm"`, while the header's own
+back arrow still always returns to the Collaborate menu): **inbox** (the
+new thread list + a "new message" icon button), **new** (the original
+search-for-a-person Link-control picker, now reached deliberately instead
+of being the default landing screen), and **thread** (the actual
+conversation, unchanged). Rows with `unread_count > 0` get a small blue
+dot + bold title, matching the "dot or bold text" ask directly.
+
+**Discovered mid-verification, not staged**: this site already has real,
+pre-existing DM activity -- a genuine thread between two actual users that
+predates this fix (found because my first verification script assumed
+"exactly one thread exists" and got a false failure against it). Confirmed
+it was real usage, not test debris, and made sure to look up threads by
+participant rather than by list position/count in the redone verification,
+and confirmed cleanup only ever touched message names the test itself had
+just created.
+
+**Collaborate icon badge** (`get_unread_count`) was already built in the
+initial Collaborate pass and needed no change here -- confirmed it already
+does what part 2 of this fix asked (site-wide unread count, refetched on
+load and after every realtime push, cleared as a side effect of
+`get_thread` marking incoming messages read when a thread is opened).
+
+**Notification click-through**: Frappe's own bell dropdown
+(`frappe/public/js/frappe/ui/notifications/notifications.js`,
+`get_item_link`) uses `Notification Log.link` verbatim as a plain `<a
+href>` -- so it can be any Desk-reachable URL, not just a doctype form
+link. `_dm_link(other_user)` in `api/collaborate.py` now builds
+`/app?kashef_dm=<urlencoded other_user>`, and `send_direct_message`/
+`share_conversation` both call `enqueue_create_notification` with it (in
+addition to the realtime push, which only reaches an already-open panel) --
+previously only department requests got a persistent bell notification at
+all. `kashef_chat.bundle.js`'s `init()` now calls
+`handle_collab_deep_link()` after building the widget: reads
+`?kashef_dm=`/`?kashef_collab=` off `window.location.search`, opens the
+panel straight to that DM thread (or the Collaborate menu, for a
+department request -- there's no per-request detail screen built, so
+landing on the menu is the honest fix for "opens kashef_chat, not the raw
+form" rather than inventing an unrequested screen), then removes the
+param via `history.replaceState` so a page refresh doesn't re-trigger it.
+The realtime "New message from X" toast (shown when the DM thread isn't
+already open) is now clickable too, going straight to the same thread via
+the same `open_dm_thread_from_notification()` helper the deep link uses --
+previously it was a dead-end toast with no click action at all.
+
+**Verified end-to-end** via `bench execute` against real data (not
+mocked): A messages B and shares a conversation with B -> B's
+`list_dm_threads()` shows one unread thread with the right preview/count
+-> B's Notification Log has two entries, both linking to
+`/app?kashef_dm=<A, urlencoded>`, subjects correctly naming A's full name
+("New message from ..." / "... shared a conversation with you") -> B
+opens the thread (`get_thread`) -> unread count for those specific
+messages drops to zero and the inbox row's `unread_count` follows.
+Department request notification link format (`/app?kashef_collab=1`)
+verified the same way, using the same temporary-Employee-then-delete
+technique from the original Collaborate pass to get a resolvable
+department.
+
+## Fix: department request submit silently doing nothing
+
+Reported: clicking "Send" on "Send request to a department" had no visible
+effect -- no error, no confirmation. Couldn't get a real browser stack
+trace (no browser tooling in this environment), and the backend endpoint
+itself worked fine when called directly with no matching Error Log entry,
+so rather than guess a fix, wrapped `render_department_view()`'s control
+construction and its submit handler in `try`/`catch` (`kashef_chat.bundle.js`):
+a failure now surfaces a visible message in the panel and logs to
+`console.error("kashef_chat: ...")` instead of leaving a dead screen --
+which is exactly what "Send does nothing" looks like if
+`frappe.ui.form.make_control` (Department is a tree doctype, which has its
+own extra Link-control code paths) threw before the Send button itself
+ever got created. If it recurs, the console error is the next real lead.
+
+## Launcher unread badge + combined unread count
+
+Added a second badge to the floating launcher button
+(`.kashef-chat-launcher-unread-badge`) -- red circle, bold white count,
+top-right corner -- without touching the chat-bubble icon or the existing
+white "AI-powered" sparkle badge, which moved from top-right to
+bottom-right so the two don't collide. Sized as a percentage of the
+button's own box (its containing block) rather than fixed px, so it
+stays proportionate if the launcher's size ever changes (e.g. a future
+smaller-screen breakpoint) instead of silently drifting off-position.
+
+**One combined count, not per-type badges**, per the ask -- extended
+`get_unread_count()` (`api/collaborate.py`) rather than adding a second
+endpoint:
+- Unread `Kashef Chat Direct Message` count already covers both plain DMs
+  and unseen shared conversations, since sharing a conversation creates a
+  Direct Message like any other (see `share_conversation`) -- no separate
+  query needed for "unseen shared conversations".
+- Department requests have no `read`/seen field of their own -- there's no
+  per-request detail screen in the widget to mark one read from (a
+  standing, documented limitation from the notification-click-through
+  fix). Rather than invent new schema for this, the count reuses the
+  bell-icon Notification Log's own `read` flag -- filtered to `type:
+  "Alert"` notifications for the Department Request doctype specifically,
+  so a single incoming DM is never counted twice (once as an unread Direct
+  Message, once again as its own Notification Log entry, since DMs also
+  got a bell notification in the previous fix).
+
+`refresh_unread_badge()` now drives both badges (the existing Collaborate
+header icon badge, and the new launcher one) from the same server round
+trip, with different display caps -- "99+" for the roomier header badge
+(unchanged), "9+" for the much smaller launcher badge, via a shared
+`set_badge($el, n, cap)` helper.
+
+**Live updates reuse two realtime channels**, not one: the existing custom
+`kashef_chat_dm` event (DMs/shares) already triggered a refresh; department
+request notifications have no dedicated event of their own, so
+`frappe.realtime.on("notification", ...)` -- Frappe's own bell-icon
+channel, which `NotificationLog.after_insert` already publishes to --
+is now also subscribed, refetching the count on any notification rather
+than trying to filter client-side for just kashef_chat's own. A few
+harmless extra round trips for unrelated Frappe notifications was judged
+simpler and safer than parsing notification payloads client-side to
+decide relevance.
+
+**Mark-as-read for department requests**: since there's no per-request
+screen to open, `open_department_view()` (opening "Send request to a
+department" itself) is treated as "having seen it" and clears every
+unread department-request notification for that user via the new
+`mark_department_notifications_read()` endpoint -- the closest available
+equivalent to "opening a DM thread clears that thread's unread count".
+
+Verified via `bench execute`/`bench console` against real data: the
+combined-count arithmetic (DM-unread + department-request-notification-
+unread, no double counting) and that both new endpoints run cleanly in a
+fresh process. Not verified in an actual browser (still no tooling for
+that here) -- worth a visual check that the two badges don't overlap at
+actual rendered size.
+
+## Reading a department request: list-then-compose, link out to the real form
+
+Requested fix for the standing "no per-request detail screen" limitation:
+show relevant requests (subject, sender, a hyperlink that opens the real
+Desk form in a new tab) before falling into the compose form, same
+list-then-detail idea as the DM inbox.
+
+`list_my_department_requests()` (`api/collaborate.py`) deliberately calls
+`frappe.get_list`, not `get_all` -- it doesn't duplicate the "who can see
+this" logic at all, it just relies on the existing
+`department_request_permission_query_conditions` hook already scoping the
+result to requests the user raised, requests addressed to a department
+they belong to, or everything for a System Manager. `kashef_chat.bundle.js`
+gained the same `dept_screen: "list" | "new"` internal-state pattern DM
+already has: opening "Send request to a department" now lands on a list
+first (a "+" button leads to the original compose form), each row shows
+the subject, `"From {raised_by} · {department}"`, a relative timestamp,
+a status chip (Open/In Progress/Closed), and a real `<a target="_blank">`
+linking to `/app/kashef-chat-department-request/<name>` -- a plain anchor
+tag rather than a JS `window.open()` call, specifically so browser-native
+new-tab/middle-click/right-click behavior all keep working. No custom
+in-widget "read the full request" view was built -- the existing,
+already-correctly-permissioned Desk form is the read surface, matching
+what was actually asked for rather than building a parallel one.
+
+Verified end-to-end against real data this session, including catching my
+own mistake mid-verification: an interactive `bench console` transaction
+doesn't auto-commit like a real HTTP request does, so a first test
+(sending a department request, checking its Notification Log entry) rolled
+back invisibly when the console session exited without an explicit
+`frappe.db.commit()` -- looked like the feature silently failed until
+re-run with the commit added. Also found and fixed the actual real-world
+data issue this whole notification thread traced back to: the client's
+one real Employee record had `user_id` unset, then (after linking it) was
+assigned to a *different* same-named Department than the one requests were
+being sent to -- `Department` is per-company in this ERPNext version, so
+"Accounts - JKB" (company Jordan Kuwait Bank) and "Accounts - JKBD"
+(company Jordan Kuwait Bank (Demo)) are two entirely separate records
+despite sharing a display name. Not a code bug -- corrected the Employee's
+department assignment to match, then re-verified a real
+`send_department_request` call produces a Notification Log entry and
+lands in `list_my_department_requests()`/the combined unread count for
+that specific user.
+
+## Fix: "Share this conversation" also silently doing nothing
+
+Same failure mode as the department-request bug, reported separately
+right after that one was fixed. Verified `share_conversation` itself
+end-to-end first (create a session, share it, recipient loads it) --
+worked perfectly, so the bug had to be frontend-only again.
+
+`render_share_view()` had the *exact* same unguarded
+`frappe.ui.form.make_control` call for its Department field (Share can
+target either a colleague or a department) that had already caused the
+department-request bug -- flagged as a known latent risk when fixing that
+one, but deliberately left untouched at the time since Share hadn't been
+reported broken yet. Applied the identical fix: the whole control-
+construction block plus the submit handler are now wrapped in
+`try`/`catch`, surfacing a visible message and logging to
+`console.error("kashef_chat: ...")` instead of leaving a dead screen.
+
+## Per-row unread badges on the Collaborate menu
+
+Each of the 3 Collaborate rows now shows its own small red badge (Message
+a colleague / Share this conversation / Send request to a department),
+not just the one combined total on the header/launcher icons.
+
+`get_unread_counts_breakdown()` (`api/collaborate.py`) returns the same
+three numbers `get_unread_count()` already summed internally --
+`{"dm": n, "share": n, "department_request": n}` -- computed by fetching a
+user's unread Direct Messages once and splitting in Python by whether
+`reference_note` is set (mirrors the same "avoid relying on SQL NULL-vs-
+empty-string filter semantics for a Link field" reasoning `list_dm_threads`
+already uses), plus the existing department-request Notification Log
+count. `get_unread_count()` was refactored to just sum this same
+breakdown, so the two endpoints can never drift apart.
+
+`render_collaborate_menu()`'s rows now carry a `data-badge-key` matching
+one of those three keys; `refresh_collaborate_menu_badges()` fills in
+their `.kashef-chat-collab-row-badge` spans without needing to rebuild the
+menu. Wired into every place the combined badge already refreshes
+(realtime DM/notification pushes, `refresh_unread_badge()`'s call sites) --
+plus one gap that didn't exist for the combined badge: navigating back
+from a sub-screen (dm/share/department-request) to the Collaborate menu
+via the generic secondary-header back arrow previously only called
+`show_view("collaborate")`, which reveals the *already-rendered* menu
+without refetching anything -- so reading a DM thread and going back would
+leave a stale row badge until the panel was closed and reopened. Fixed by
+calling `refresh_collaborate_menu_badges()` specifically on that
+back-to-collaborate transition (the menu's rows/labels never change, so a
+full rebuild isn't needed, just the badge refresh).
+
+Verified via `bench console` against real data: created one plain DM and
+one shared conversation for the same recipient, confirmed the breakdown
+returned exactly `{dm: 1, share: 1, department_request: 0}` (total 2,
+matching `get_unread_count()`), then cleaned up.

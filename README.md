@@ -11,8 +11,12 @@ Features: native Desk-styled chat panel, mobile-matching welcome state,
 searchable conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
-with transcription, and rich reply rendering (tables/charts with export to
-PDF/Excel/email and save-to-dashboard).
+with transcription, rich reply rendering (tables/charts with export to
+PDF/Excel/email and save-to-dashboard), and a **Collaborate** menu for
+plain internal messaging alongside the AI assistant — direct messages
+between colleagues, sharing an AI conversation with a colleague or a
+department, and raising a request against a department (bell-icon
+notification, same as any other Frappe notification).
 
 ### Prerequisites
 
@@ -71,6 +75,16 @@ Everything else (`Enable Chat`, `Max Agent Iterations`, the default system
 prompt) is already set to sensible defaults by the doctype schema itself
 and by the `after_migrate` hook (`setup/seed_defaults.py`), so a fresh
 install is otherwise immediately usable once the above two are filled in.
+
+**Collaborate** (colleague messaging, sharing a conversation, department
+requests) needs no configuration of its own — but "share with a
+department" and "send a request to a department" both resolve a
+Department to a person via `Employee.department` + `Employee.user_id`
+(there's no head-of-department field on the core `Department` doctype
+itself — see `kashef_chat/collaborate/department.py`), so a department
+with no linked, active Employee record will fail with a clear error
+rather than silently going nowhere. Messaging a specific colleague
+directly has no such dependency.
 
 ### Contributing
 
