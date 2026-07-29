@@ -100,17 +100,26 @@
 			preview_playing: false,
 		},
 		// Collaborate: internal messaging, separate from the AI assistant --
-		// dm_screen is which of the 3 internal "Message a colleague" screens
-		// is showing (inbox/new/thread); dm_other_user tracks who the
-		// thread screen is open with (so a realtime push knows whether to
-		// live-reload the open thread or just bump the unread badge/inbox
-		// preview); shared_view_message is the Kashef Chat Direct Message
-		// whose reference_note is being viewed read-only; dept_screen is
-		// which of "Send request to a department"'s 2 internal screens
-		// (list/new) is showing.
+		// room_screen is which of the 3 internal "Chats" screens is showing
+		// (list/new/detail); room_type_filter is the active tab on the list
+		// screen; current_room/current_room_type track which room the
+		// detail screen is open on (so a realtime push knows whether to
+		// live-reload the open room or just bump the unread badge/list
+		// preview, and so typing-indicator events can be matched to it);
+		// permissions is the last-fetched kashef_chat.api.collaborate.
+		// get_collab_permissions() response (Group/Public creation gates,
+		// attachment rules, voice input/notification sound switches);
+		// shared_view_message is the Kashef Chat Message whose
+		// reference_note is being viewed read-only; dept_screen is which of
+		// "Send request to a department"'s 2 internal screens (list/new) is
+		// showing.
 		collab: {
-			dm_screen: "inbox",
-			dm_other_user: null,
+			room_screen: "list",
+			room_type_filter: "All",
+			current_room: null,
+			current_room_type: null,
+			current_room_display_name: null,
+			permissions: null,
 			shared_view_message: null,
 			dept_screen: "list",
 		},
@@ -120,7 +129,7 @@
 	let $historyView, $historyList, $historySearchInput;
 	let $sendBtn, $activeTyping;
 	let $micBtn, $voicePanel;
-	let $collabMenu, $dmView, $shareView, $deptView, $sharedView;
+	let $collabMenu, $roomsView, $shareView, $deptView, $sharedView;
 	let highlightTimeout;
 
 	function init() {
@@ -134,26 +143,26 @@
 	}
 
 	// A Collaborate Notification Log entry's `link` points at
-	// /app?kashef_dm=<user> (a direct message/shared conversation) or
+	// /app?kashef_room=<room> (a room message/shared conversation) or
 	// /app?kashef_collab=1 (a department request) -- see
-	// kashef_chat.api.collaborate._dm_link -- rather than the raw doctype
-	// form, so clicking it actually opens kashef_chat with the relevant
-	// thread/view active. Consumes (removes) the param afterwards so a
-	// page refresh doesn't keep re-opening it.
+	// kashef_chat.api.collaborate._room_link -- rather than the raw
+	// doctype form, so clicking it actually opens kashef_chat with the
+	// relevant room/view active. Consumes (removes) the param afterwards
+	// so a page refresh doesn't keep re-opening it.
 	function handle_collab_deep_link() {
 		const params = new URLSearchParams(window.location.search);
-		const dmUser = params.get("kashef_dm");
+		const roomName = params.get("kashef_room");
 		const openCollab = params.get("kashef_collab");
-		if (!dmUser && !openCollab) return;
+		if (!roomName && !openCollab) return;
 
-		if (dmUser) {
-			open_dm_thread_from_notification(dmUser);
+		if (roomName) {
+			open_room_from_notification(roomName);
 		} else {
 			open_panel();
 			open_collaborate_menu();
 		}
 
-		params.delete("kashef_dm");
+		params.delete("kashef_room");
 		params.delete("kashef_collab");
 		const qs = params.toString();
 		const new_url = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
@@ -258,7 +267,7 @@
 					'<div class="kashef-chat-history-list"></div>' +
 				"</div>" +
 				'<div class="kashef-chat-collab-menu" style="display:none;"></div>' +
-				'<div class="kashef-chat-collab-dm" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-rooms" style="display:none;"></div>' +
 				'<div class="kashef-chat-collab-share" style="display:none;"></div>' +
 				'<div class="kashef-chat-collab-dept" style="display:none;"></div>' +
 				'<div class="kashef-chat-collab-shared-view" style="display:none;"></div>' +
@@ -291,7 +300,7 @@
 		$historyList = $p.find(".kashef-chat-history-list");
 		$historySearchInput = $p.find(".kashef-chat-history-search-input");
 		$collabMenu = $p.find(".kashef-chat-collab-menu");
-		$dmView = $p.find(".kashef-chat-collab-dm");
+		$roomsView = $p.find(".kashef-chat-collab-rooms");
 		$shareView = $p.find(".kashef-chat-collab-share");
 		$deptView = $p.find(".kashef-chat-collab-dept");
 		$sharedView = $p.find(".kashef-chat-collab-shared-view");
@@ -397,10 +406,16 @@
 	// back arrow returns to.
 	const SECONDARY_VIEWS = {
 		collaborate: { title: () => __("Collaborate"), back: "chat" },
-		dm: { title: () => __("Message a colleague"), back: "collaborate" },
+		chats: {
+			title: () =>
+				state.collab.room_screen === "detail" && state.collab.current_room_display_name
+					? state.collab.current_room_display_name
+					: __("Chats"),
+			back: "collaborate",
+		},
 		share: { title: () => __("Share this conversation"), back: "collaborate" },
 		"department-request": { title: () => __("Send request to a department"), back: "collaborate" },
-		"shared-conversation": { title: () => __("Shared conversation"), back: "dm" },
+		"shared-conversation": { title: () => __("Shared conversation"), back: "chats" },
 	};
 
 	function show_view(view) {
@@ -418,7 +433,7 @@
 		$thread.toggle(view === "chat");
 		$historyView.toggle(isHistory);
 		$collabMenu.toggle(view === "collaborate");
-		$dmView.toggle(view === "dm");
+		$roomsView.toggle(view === "chats");
 		$shareView.toggle(view === "share");
 		$deptView.toggle(view === "department-request");
 		$sharedView.toggle(view === "shared-conversation");
@@ -991,26 +1006,47 @@
 
 	// --------------------------------------------------------------- collaborate
 
-	// Internal messaging -- colleague DMs, sharing an AI conversation, and
+	// Internal messaging -- room-based chats (Direct/Group/Public, with
+	// attachments and a typing indicator), sharing an AI conversation, and
 	// department requests. Deliberately separate from the AI assistant
-	// chat/agent-loop above: plain Kashef Chat Direct Message / Kashef Chat
-	// Department Request records, no LLM involved, own API module
-	// (api/collaborate.py).
+	// chat/agent-loop above: plain Kashef Chat Room/Room Member/Message /
+	// Kashef Chat Department Request records, no LLM involved, own API
+	// module (api/collaborate.py).
 
 	function init_collaborate() {
 		refresh_unread_badge();
+		check_new_department_requests(); // establishes the baseline count, no sound on this first call
+		frappe
+			.call({ method: "kashef_chat.api.collaborate.get_collab_permissions" })
+			.then((r) => {
+				state.collab.permissions = r.message || {};
+				update_mic_button_visibility();
+			});
+
 		if (frappe.realtime) {
-			frappe.realtime.on("kashef_chat_dm", on_incoming_dm);
+			frappe.realtime.on("kashef_chat_room_message", on_incoming_room_message);
+			frappe.realtime.on("kashef_chat_typing", on_incoming_typing);
 			// Department request notifications have no dedicated realtime
 			// event of their own -- they ride Frappe's own bell-icon
 			// channel (NotificationLog.after_insert publishes this same
-			// "notification" event), so listening here catches those too
+			// "notification" event, with no payload identifying which
+			// notification it was), so listening here catches those too
 			// without needing a second custom event.
 			frappe.realtime.on("notification", () => {
 				refresh_unread_badge();
-				refresh_collaborate_menu_badges();
+				check_new_department_requests();
 			});
 		}
+	}
+
+	// The mic button also exists for the AI assistant's own voice input --
+	// enable_voice_input (Kashef Chat Permissions) is a global switch
+	// controlling whether it appears at all, checked once settings/
+	// permissions are both in.
+	function update_mic_button_visibility() {
+		if (!$micBtn) return;
+		const enabled = state.settings && state.settings.enable_voice_input !== false;
+		$micBtn.toggle(!!enabled);
 	}
 
 	// One combined count (kashef_chat.api.collaborate.get_unread_count)
@@ -1034,39 +1070,49 @@
 		}
 	}
 
-	function on_incoming_dm(data) {
-		if (state.view === "dm" && state.collab.dm_screen === "thread" && state.collab.dm_other_user === data.sender) {
-			// Thread is open right now -- reload from the server so
-			// read-state and ordering stay authoritative instead of
+	function on_incoming_room_message(data) {
+		const room_open =
+			state.view === "chats" && state.collab.room_screen === "detail" && state.collab.current_room === data.room;
+
+		if (room_open) {
+			// Room is open right now -- reload from the server so
+			// read-state/ordering stay authoritative instead of
 			// hand-appending a second copy of what the server already has.
-			load_dm_thread(data.sender);
+			load_room_messages(data.room);
 		} else {
-			// Clickable, not a dead-end toast -- same destination the
-			// Notification Log entry's own link (?kashef_dm=...) leads to.
+			if (!data.muted) play_notification_cue("receive");
 			const $alert = frappe.show_alert({
 				message: __("New message from {0}", [frappe.user.full_name(data.sender)]),
 				indicator: "blue",
 			});
-			$alert.css("cursor", "pointer").on("click", () => open_dm_thread_from_notification(data.sender));
+			$alert.css("cursor", "pointer").on("click", () => open_room_from_notification(data.room));
 
-			if (state.view === "dm" && state.collab.dm_screen === "inbox") {
-				render_dm_view();
+			if (state.view === "chats" && state.collab.room_screen === "list") {
+				render_room_view();
 			}
 		}
 		refresh_unread_badge();
 		refresh_collaborate_menu_badges();
 	}
 
+	function on_incoming_typing(data) {
+		if (
+			state.view !== "chats" ||
+			state.collab.room_screen !== "detail" ||
+			state.collab.current_room !== data.room
+		) {
+			return;
+		}
+		show_typing_indicator(frappe.user.full_name(data.user));
+	}
+
 	// Shared entry point for both the realtime toast above and the
-	// ?kashef_dm=<user> deep link a Notification Log entry's own `link`
+	// ?kashef_room=<room> deep link a Notification Log entry's own `link`
 	// routes back to (see handle_collab_deep_link) -- jumps straight to the
-	// thread, skipping the inbox list.
-	function open_dm_thread_from_notification(other_user) {
+	// room, skipping the list.
+	function open_room_from_notification(room_name) {
 		open_panel();
-		state.collab.dm_screen = "thread";
-		state.collab.dm_other_user = other_user;
-		show_view("dm");
-		render_dm_view();
+		open_room_detail(room_name);
 	}
 
 	function open_collaborate_menu() {
@@ -1080,7 +1126,7 @@
 		// -- refresh_collaborate_menu_badges() below fills these in without
 		// needing to rebuild the rows themselves.
 		const rows = [
-			{ icon: "💬", label: __("Message a colleague"), open: open_dm_view, badge_key: "dm" },
+			{ icon: "💬", label: __("Chats"), open: open_chats_view, badge_key: "rooms" },
 			{ icon: "📤", label: __("Share this conversation"), open: open_share_view, badge_key: "share" },
 			{
 				icon: "💼",
@@ -1110,198 +1156,405 @@
 	function refresh_collaborate_menu_badges() {
 		if (state.view !== "collaborate") return;
 		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_counts_breakdown" }).then((r) => {
-			const counts = r.message || {};
-			["dm", "share", "department_request"].forEach((key) => {
-				const $row = $collabMenu.find('[data-badge-key="' + key + '"]');
-				set_badge($row.find(".kashef-chat-collab-row-badge"), counts[key] || 0, 9);
-			});
+			apply_collab_menu_badges(r.message || {});
 		});
 	}
 
-	// -------------------------------------------------- message a colleague
-
-	// Three internal DM screens, all inside the one "dm" show_view -- the
-	// header's own back arrow always returns to the Collaborate menu (see
-	// SECONDARY_VIEWS), while a small in-view back arrow moves between
-	// these three without leaving "dm":
-	//   inbox  -- list of existing threads (default landing screen) + a
-	//             "new message" button
-	//   new    -- the search-for-a-person screen (reached from "new
-	//             message"), same Link-control picker as before
-	//   thread -- the actual conversation + composer
-	let dmUserControl = null;
-
-	function open_dm_view() {
-		show_view("dm");
-		state.collab.dm_screen = "inbox";
-		render_dm_view();
+	function apply_collab_menu_badges(counts) {
+		["rooms", "share", "department_request"].forEach((key) => {
+			const $row = $collabMenu.find('[data-badge-key="' + key + '"]');
+			set_badge($row.find(".kashef-chat-collab-row-badge"), counts[key] || 0, 9);
+		});
 	}
 
-	function render_dm_view() {
-		$dmView.empty();
-		if (state.collab.dm_screen === "new") {
-			render_dm_picker();
-		} else if (state.collab.dm_screen === "thread") {
-			render_dm_thread_screen();
+	// Frappe's generic "notification" realtime event carries no payload
+	// identifying which notification just arrived, and fires for every
+	// notification in the whole system, not just kashef_chat's own -- so
+	// playing the generic sound on every occurrence would mean a sound for
+	// unrelated core Frappe notifications (mentions, assignments, etc.)
+	// too. Tracking the department-request-unread count across calls and
+	// only sounding on an actual increase is what keeps this specific to
+	// "a new department request arrived".
+	let lastKnownDeptRequestUnread = null;
+
+	function check_new_department_requests() {
+		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_counts_breakdown" }).then((r) => {
+			const counts = r.message || {};
+			if (state.view === "collaborate") apply_collab_menu_badges(counts);
+
+			const current = counts.department_request || 0;
+			if (lastKnownDeptRequestUnread !== null && current > lastKnownDeptRequestUnread) {
+				play_notification_cue("notification");
+			}
+			lastKnownDeptRequestUnread = current;
+		});
+	}
+
+	// -------------------------------------------------------------- chats
+
+	// Three internal screens, all inside the one "chats" show_view -- the
+	// header's own back arrow always returns to the Collaborate menu (see
+	// SECONDARY_VIEWS), while a small in-view back arrow moves between
+	// these three without leaving "chats":
+	//   list   -- filterable (All/Direct/Group/Public) room list (default
+	//             landing screen) + a "new chat" button
+	//   new    -- room-type selector (Direct always available; Group/
+	//             Public only shown if permitted, see
+	//             kashef_chat.api.collaborate.get_collab_permissions) + the
+	//             relevant creation form
+	//   detail -- the actual room: thread + typing indicator + composer
+	//             (attach/text/send)
+	let roomDirectUserControl = null;
+	let pendingRoomAttachment = null;
+	let typingDebounceTimer = null;
+	let typingClearTimer = null;
+
+	function open_chats_view() {
+		show_view("chats");
+		state.collab.room_screen = "list";
+		render_room_view();
+	}
+
+	function render_room_view() {
+		$roomsView.empty();
+		if (state.collab.room_screen === "new") {
+			render_new_room_form();
+		} else if (state.collab.room_screen === "detail") {
+			render_room_detail();
 		} else {
-			render_dm_inbox();
+			render_room_list();
 		}
 	}
 
-	function render_dm_inbox() {
+	function render_room_list() {
 		const $bar = $(
 			'<div class="kashef-chat-dm-inbox-bar">' +
 				'<div class="kashef-chat-dm-inbox-title"></div>' +
-				'<button class="kashef-chat-icon-btn kashef-chat-dm-new-btn" title="' + __("New message") + '">✎+</button>' +
+				'<button class="kashef-chat-icon-btn kashef-chat-dm-new-btn" title="' + __("New chat") + '">✎+</button>' +
 			"</div>"
 		);
-		$bar.find(".kashef-chat-dm-inbox-title").text(__("Messages"));
+		$bar.find(".kashef-chat-dm-inbox-title").text(__("Chats"));
 		$bar.find(".kashef-chat-dm-new-btn").on("click", () => {
-			state.collab.dm_screen = "new";
-			render_dm_view();
+			state.collab.room_screen = "new";
+			render_room_view();
 		});
-		$dmView.append($bar);
+		$roomsView.append($bar);
 
-		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($dmView);
+		const $tabs = $('<div class="kashef-chat-room-tabs"></div>');
+		const TAB_LABELS = { All: __("All"), Direct: __("Direct"), Group: __("Group"), Public: __("Public") };
+		Object.keys(TAB_LABELS).forEach((tab) => {
+			const $tab = $('<button type="button" class="kashef-chat-room-tab"></button>').text(TAB_LABELS[tab]);
+			if (state.collab.room_type_filter === tab) $tab.addClass("kashef-chat-active");
+			$tab.on("click", () => {
+				state.collab.room_type_filter = tab;
+				render_room_list();
+			});
+			$tabs.append($tab);
+		});
+		$roomsView.append($tabs);
+
+		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($roomsView);
 		$list.append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
 
-		frappe.call({ method: "kashef_chat.api.collaborate.list_dm_threads" }).then((r) => {
+		const room_type = state.collab.room_type_filter === "All" ? undefined : state.collab.room_type_filter;
+		frappe.call({ method: "kashef_chat.api.collaborate.list_rooms", args: { room_type } }).then((r) => {
 			// Bail if the user navigated away while this was in flight.
-			if (state.view !== "dm" || state.collab.dm_screen !== "inbox") return;
-			render_dm_inbox_list($list, r.message || []);
+			if (state.view !== "chats" || state.collab.room_screen !== "list") return;
+			render_room_list_rows($list, r.message || []);
 		});
 	}
 
-	function render_dm_inbox_list($list, threads) {
+	function render_room_list_rows($list, rooms) {
 		$list.empty();
 
-		if (!threads.length) {
+		if (!rooms.length) {
 			$list.append(
 				$('<div class="kashef-chat-history-empty"></div>').text(
-					__('No messages yet. Tap "New message" to message a colleague.')
+					__('No chats yet. Tap "New chat" to start one.')
 				)
 			);
 			return;
 		}
 
-		threads.forEach((t) => $list.append(build_dm_inbox_row(t)));
+		rooms.forEach((room) => $list.append(build_room_list_row(room)));
 	}
 
-	function build_dm_inbox_row(thread) {
-		const unread = thread.unread_count > 0;
-		const full_name = frappe.user.full_name(thread.other_user);
+	// Works against either a list_rooms row (has other_user) or a
+	// get_room_messages response (has members instead) -- Direct rooms
+	// derive their display name from whichever field is present.
+	function resolve_room_display_name(room) {
+		if (room.type === "Direct") {
+			const other = room.other_user || (room.members || []).filter((u) => u !== frappe.session.user)[0];
+			return other ? frappe.user.full_name(other) : __("Unknown");
+		}
+		return room.room_name || __("Untitled room");
+	}
+
+	function build_room_list_row(room) {
+		const unread = room.unread_count > 0;
+		const name = resolve_room_display_name(room);
 
 		const $row = $('<div class="kashef-chat-history-row kashef-chat-dm-inbox-row"></div>');
 		if (unread) $row.addClass("kashef-chat-dm-inbox-row-unread");
 
-		const $icon = $('<div class="kashef-chat-history-row-icon"></div>').text(frappe.get_abbr(full_name));
+		const $icon = $('<div class="kashef-chat-history-row-icon"></div>').text(
+			room.type === "Public" ? "#" : frappe.get_abbr(name)
+		);
 		const $main = $('<div class="kashef-chat-history-row-main"></div>');
 		const $nameRow = $('<div class="kashef-chat-dm-inbox-name-row"></div>');
-		$('<span class="kashef-chat-history-row-title"></span>').text(full_name).appendTo($nameRow);
-		if (unread) {
-			$('<span class="kashef-chat-dm-unread-dot"></span>').appendTo($nameRow);
+		$('<span class="kashef-chat-history-row-title"></span>').text(name).appendTo($nameRow);
+		if (room.type !== "Direct") {
+			$('<span class="kashef-chat-room-type-chip"></span>').text(room.type).appendTo($nameRow);
 		}
-		const $preview = $('<div class="kashef-chat-dm-inbox-preview"></div>').text(thread.last_message || "");
+		if (unread) $('<span class="kashef-chat-dm-unread-dot"></span>').appendTo($nameRow);
+		if (room.muted) $('<span class="kashef-chat-room-muted-icon" title="' + __("Muted") + '">🔕</span>').appendTo($nameRow);
+		const $preview = $('<div class="kashef-chat-dm-inbox-preview"></div>').text(room.last_message || "");
 		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
-			frappe.datetime.comment_when(thread.last_creation)
+			room.last_activity ? frappe.datetime.comment_when(room.last_activity) : ""
 		);
 		$main.append($nameRow, $preview, $time);
 		$row.append($icon, $main);
 
-		$row.on("click", () => {
-			state.collab.dm_screen = "thread";
-			state.collab.dm_other_user = thread.other_user;
-			render_dm_view();
-		});
+		$row.on("click", () => open_room_detail(room.name));
 
 		return $row;
 	}
 
-	function render_dm_picker() {
+	function open_room_detail(room_name) {
+		state.collab.room_screen = "detail";
+		state.collab.current_room = room_name;
+		// Resolved once get_room_messages responds -- avoids depending on a
+		// list-row hint that isn't available from every entry point (e.g.
+		// the notification deep link only has the room name).
+		state.collab.current_room_display_name = null;
+		show_view("chats");
+		render_room_view();
+	}
+
+	function render_new_room_form() {
 		const $bar = $('<div class="kashef-chat-dm-inbox-bar"></div>');
 		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back") + '">←</button>');
 		$back.on("click", () => {
-			state.collab.dm_screen = "inbox";
-			render_dm_view();
+			state.collab.room_screen = "list";
+			render_room_view();
 		});
-		$bar.append($back, $('<div class="kashef-chat-dm-inbox-title"></div>').text(__("New message")));
-		$dmView.append($bar);
+		$bar.append($back, $('<div class="kashef-chat-dm-inbox-title"></div>').text(__("New chat")));
+		$roomsView.append($bar);
 
-		const $picker = $('<div class="kashef-chat-collab-picker"></div>').appendTo($dmView);
-		dmUserControl = frappe.ui.form.make_control({
-			parent: $picker,
-			df: {
-				fieldtype: "Link",
-				options: "User",
-				fieldname: "colleague",
-				label: __("To"),
-				placeholder: __("Search a colleague…"),
-				filters: { user_type: "System User", name: ["!=", frappe.session.user] },
-				onchange: function () {
-					const user = this.get_value();
-					if (user) {
-						state.collab.dm_screen = "thread";
-						state.collab.dm_other_user = user;
-						render_dm_view();
-					}
+		const perms = state.collab.permissions || {};
+		const types = [{ key: "Direct", label: __("Direct") }];
+		if (perms.can_create_group_rooms) types.push({ key: "Group", label: __("Group") });
+		if (perms.can_create_public_rooms) types.push({ key: "Public", label: __("Public") });
+
+		const $formWrap = $('<div class="kashef-chat-new-room-form"></div>');
+
+		if (types.length > 1) {
+			const $toggle = $('<div class="kashef-chat-share-type-toggle"></div>');
+			types.forEach((t, i) => {
+				const $btn = $('<button type="button" class="kashef-chat-share-type-btn"></button>').text(t.label);
+				if (i === 0) $btn.addClass("kashef-chat-active");
+				$btn.on("click", () => {
+					$toggle.find(".kashef-chat-share-type-btn").removeClass("kashef-chat-active");
+					$btn.addClass("kashef-chat-active");
+					render_new_room_type_form($formWrap, t.key);
+				});
+				$toggle.append($btn);
+			});
+			$roomsView.append($toggle);
+		}
+
+		$roomsView.append($formWrap);
+		render_new_room_type_form($formWrap, types[0].key);
+	}
+
+	function render_new_room_type_form($wrap, type) {
+		$wrap.empty();
+
+		if (type === "Direct") {
+			const $picker = $('<div class="kashef-chat-collab-picker"></div>').appendTo($wrap);
+			roomDirectUserControl = frappe.ui.form.make_control({
+				parent: $picker,
+				df: {
+					fieldtype: "Link",
+					options: "User",
+					fieldname: "colleague",
+					label: __("To"),
+					placeholder: __("Search a colleague…"),
+					filters: { user_type: "System User", name: ["!=", frappe.session.user] },
+					onchange: function () {
+						const user = this.get_value();
+						if (!user) return;
+						frappe
+							.call({ method: "kashef_chat.api.collaborate.create_direct_room", args: { other_user: user } })
+							.then((r) => open_room_detail(r.message.name));
+					},
 				},
-			},
-			render_input: true,
+				render_input: true,
+			});
+			return;
+		}
+
+		const $nameInput = $(
+			'<input type="text" class="kashef-chat-dept-subject" placeholder="' + __("Room name") + '" dir="auto">'
+		).appendTo($wrap);
+
+		let member_users = [];
+		if (type === "Group") {
+			const $memberPicker = $('<div class="kashef-chat-collab-picker"></div>').appendTo($wrap);
+			const $chips = $('<div class="kashef-chat-room-member-chips"></div>').appendTo($wrap);
+			const render_member_chips = () => {
+				$chips.empty();
+				member_users.forEach((user) => {
+					const $chip = $('<span class="kashef-chat-room-member-chip"></span>').text(frappe.user.full_name(user));
+					$('<button type="button">&times;</button>')
+						.on("click", () => {
+							member_users = member_users.filter((u) => u !== user);
+							render_member_chips();
+						})
+						.appendTo($chip);
+					$chips.append($chip);
+				});
+			};
+
+			const memberControl = frappe.ui.form.make_control({
+				parent: $memberPicker,
+				df: {
+					fieldtype: "Link",
+					options: "User",
+					fieldname: "member",
+					label: __("Add member"),
+					placeholder: __("Search a colleague…"),
+					// Dynamic exclusion needs get_query (a function) -- df.filters
+					// on a Link control only ever accepts a plain static object,
+					// not a callable.
+					get_query: () => ({
+						filters: { user_type: "System User", name: ["not in", member_users.concat([frappe.session.user])] },
+					}),
+					onchange: function () {
+						const user = this.get_value();
+						if (!user || member_users.indexOf(user) !== -1) return;
+						member_users.push(user);
+						this.set_value("");
+						render_member_chips();
+					},
+				},
+				render_input: true,
+			});
+			void memberControl;
+		}
+
+		const $submitBtn = $('<button class="kashef-chat-collab-submit"></button>').text(__("Create")).appendTo($wrap);
+		const $status = $('<div class="kashef-chat-collab-status"></div>').appendTo($wrap);
+
+		$submitBtn.on("click", () => {
+			const room_name = ($nameInput.val() || "").trim();
+			if (!room_name) {
+				$status.addClass("kashef-chat-collab-status-error").text(__("Room name is required."));
+				return;
+			}
+			$submitBtn.prop("disabled", true);
+
+			const method =
+				type === "Group"
+					? "kashef_chat.api.collaborate.create_group_room"
+					: "kashef_chat.api.collaborate.create_public_room";
+			const args = type === "Group" ? { room_name, members: JSON.stringify(member_users) } : { room_name };
+
+			frappe
+				.call({ method, args })
+				.then((r) => open_room_detail(r.message.name))
+				.catch((e) => {
+					$submitBtn.prop("disabled", false);
+					$status
+						.addClass("kashef-chat-collab-status-error")
+						.text(e && e.message ? e.message : __("Could not create this room."));
+				});
 		});
 	}
 
-	function render_dm_thread_screen() {
+	function render_room_detail() {
 		const $bar = $('<div class="kashef-chat-dm-inbox-bar"></div>');
-		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back to messages") + '">←</button>');
+		const $back = $('<button class="kashef-chat-icon-btn" title="' + __("Back to chats") + '">←</button>');
 		$back.on("click", () => {
-			state.collab.dm_screen = "inbox";
-			render_dm_view();
+			state.collab.room_screen = "list";
+			render_room_view();
 		});
-		$bar.append(
-			$back,
-			$('<div class="kashef-chat-dm-inbox-title"></div>').text(frappe.user.full_name(state.collab.dm_other_user))
-		);
-		$dmView.append($bar);
+		const $title = $('<div class="kashef-chat-dm-inbox-title"></div>').text(__("Loading…"));
+		const $mute = $('<button class="kashef-chat-icon-btn kashef-chat-room-mute-btn" title="' + __("Mute") + '">🔔</button>');
+		$mute.on("click", () => toggle_current_room_mute($mute));
+		$bar.append($back, $title, $mute);
+		$roomsView.append($bar);
 
-		$('<div class="kashef-chat-dm-thread"></div>').appendTo($dmView);
+		$('<div class="kashef-chat-dm-thread"></div>').appendTo($roomsView);
+		$('<div class="kashef-chat-typing-indicator" style="display:none;"></div>').appendTo($roomsView);
+		$('<div class="kashef-chat-room-attach-preview" style="display:none;"></div>').appendTo($roomsView);
+
 		const $composer = $(
 			'<div class="kashef-chat-dm-composer">' +
+				'<button class="kashef-chat-icon-btn kashef-chat-room-attach-btn" title="' + __("Attach") + '">📎</button>' +
 				'<textarea class="kashef-chat-dm-input" rows="1" placeholder="' + __("Type a message…") + '" dir="auto"></textarea>' +
+				'<input type="file" class="kashef-chat-room-file-input" style="display:none;">' +
 				'<button class="kashef-chat-dm-send" title="' + __("Send") + '">➤</button>' +
 			"</div>"
-		).appendTo($dmView);
+		).appendTo($roomsView);
 
-		$composer.find(".kashef-chat-dm-send").on("click", send_current_dm);
+		const perms = state.collab.permissions || {};
+		$composer.find(".kashef-chat-room-attach-btn").toggle(perms.allow_attachments !== false);
+		$composer.find(".kashef-chat-room-attach-btn").on("click", () => {
+			$composer.find(".kashef-chat-room-file-input").trigger("click");
+		});
+		$composer.find(".kashef-chat-room-file-input").on("change", (e) => {
+			const file = e.target.files && e.target.files[0];
+			e.target.value = "";
+			if (file) handle_room_attachment_pick(file);
+		});
+		$composer.find(".kashef-chat-dm-send").on("click", send_current_room_message);
 		$composer.find(".kashef-chat-dm-input").on("keydown", (e) => {
 			if (e.key === "Enter" && !e.shiftKey) {
 				e.preventDefault();
-				send_current_dm();
+				send_current_room_message();
 			}
 		});
+		$composer.find(".kashef-chat-dm-input").on("input", notify_typing_debounced);
 
-		load_dm_thread(state.collab.dm_other_user);
+		pendingRoomAttachment = null;
+		render_pending_attachment_preview();
+		load_room_messages(state.collab.current_room);
 	}
 
-	function load_dm_thread(other_user) {
-		state.collab.dm_other_user = other_user;
-		const $threadEl = $dmView.find(".kashef-chat-dm-thread");
-		// The thread screen may no longer be the one on screen by the time
-		// this resolves (e.g. a realtime push for a thread the user has
-		// since navigated away from) -- nothing to render into.
+	function load_room_messages(room_name) {
+		const $threadEl = $roomsView.find(".kashef-chat-dm-thread");
+		// The detail screen may no longer be the one on screen by the time
+		// this resolves (e.g. a realtime push for a room the user has since
+		// navigated away from) -- nothing to render into.
 		if (!$threadEl.length) return;
 
 		$threadEl.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
 
 		frappe
-			.call({ method: "kashef_chat.api.collaborate.get_thread", args: { other_user } })
+			.call({ method: "kashef_chat.api.collaborate.get_room_messages", args: { room_name } })
 			.then((r) => {
-				render_dm_messages(r.message || []);
+				const room = r.message || {};
+				state.collab.current_room_type = room.type;
+				state.collab.current_room_display_name = resolve_room_display_name(room);
+				$panel.find(".kashef-chat-secondary-title").text(state.collab.current_room_display_name);
+				$roomsView.find(".kashef-chat-dm-inbox-title").first().text(state.collab.current_room_display_name);
+				update_room_mute_button(room.muted);
+				render_room_messages(room.messages || [], room);
 				refresh_unread_badge();
+				refresh_collaborate_menu_badges();
+			})
+			.catch((e) => {
+				$threadEl.empty().append(
+					$('<div class="kashef-chat-error"></div>').text(
+						e && e.message ? e.message : __("Could not load this chat.")
+					)
+				);
 			});
 	}
 
-	function render_dm_messages(messages) {
-		const $threadEl = $dmView.find(".kashef-chat-dm-thread");
+	function render_room_messages(messages, room) {
+		const $threadEl = $roomsView.find(".kashef-chat-dm-thread");
 		$threadEl.empty();
 
 		if (!messages.length) {
@@ -1311,18 +1564,26 @@
 			return;
 		}
 
-		messages.forEach((m) => $threadEl.append(build_dm_bubble(m)));
+		messages.forEach((m) => $threadEl.append(build_room_message_bubble(m, room)));
 		$threadEl.scrollTop($threadEl[0].scrollHeight);
 	}
 
-	function build_dm_bubble(m) {
+	function build_room_message_bubble(m, room) {
 		const mine = m.sender === frappe.session.user;
 		const $bubble = $('<div class="kashef-chat-msg"></div>')
 			.addClass(mine ? "kashef-chat-msg-user" : "kashef-chat-msg-assistant")
 			.attr("dir", detect_dir(m.content || ""));
 
+		if (!mine && room && room.type !== "Direct") {
+			$('<div class="kashef-chat-room-msg-sender"></div>').text(frappe.user.full_name(m.sender)).appendTo($bubble);
+		}
+
 		if (m.content) {
 			$('<div class="kashef-chat-msg-content"></div>').text(m.content).appendTo($bubble);
+		}
+
+		if (m.attachment) {
+			$bubble.append(build_attachment_element(m.attachment));
 		}
 
 		if (m.reference_note) {
@@ -1340,27 +1601,229 @@
 		return $bubble;
 	}
 
-	function send_current_dm() {
-		const other_user = state.collab.dm_other_user;
-		if (!other_user) return;
+	const IMAGE_ATTACHMENT_RX = /\.(png|jpe?g|gif|bmp|webp|svg)$/i;
 
-		const $input = $dmView.find(".kashef-chat-dm-input");
+	function build_attachment_element(file_url) {
+		const filename = file_url.split("/").pop();
+		if (IMAGE_ATTACHMENT_RX.test(file_url)) {
+			return $('<a class="kashef-chat-attachment-image-link" target="_blank" rel="noopener"></a>')
+				.attr("href", file_url)
+				.append(
+					$("<img>")
+						.addClass("kashef-chat-attachment-image")
+						.attr("src", file_url)
+						.attr("alt", filename)
+				);
+		}
+		const $chip = $(
+			'<a class="kashef-chat-attachment-file-chip" target="_blank" rel="noopener">' +
+				'<span class="kashef-chat-attachment-file-icon">📄</span>' +
+				'<span class="kashef-chat-attachment-file-name"></span>' +
+				'<span class="kashef-chat-attachment-file-download">⬇</span>' +
+			"</a>"
+		).attr("href", file_url);
+		$chip.find(".kashef-chat-attachment-file-name").text(filename);
+		return $chip;
+	}
+
+	// ------------------------------------------------------- attachments
+
+	function handle_room_attachment_pick(file) {
+		const perms = state.collab.permissions || {};
+		if (perms.allow_attachments === false) {
+			frappe.show_alert({ message: __("Attachments are not allowed."), indicator: "red" });
+			return;
+		}
+		const max_mb = perms.max_attachment_size_mb || 10;
+		if (file.size > max_mb * 1024 * 1024) {
+			frappe.show_alert({ message: __("File exceeds the maximum size of {0} MB.", [max_mb]), indicator: "red" });
+			return;
+		}
+		const ext = (file.name.split(".").pop() || "").toLowerCase();
+		const allowed = perms.allowed_attachment_types || [];
+		if (allowed.length && allowed.indexOf(ext) === -1) {
+			frappe.show_alert({ message: __("File type .{0} is not allowed.", [ext]), indicator: "red" });
+			return;
+		}
+
+		const $preview = $roomsView.find(".kashef-chat-room-attach-preview");
+		$preview
+			.show()
+			.empty()
+			.append('<div class="kashef-chat-room-attach-uploading">' + __("Uploading…") + "</div>");
+
+		const formData = new FormData();
+		formData.append("file", file, file.name);
+		formData.append("is_private", "0");
+		$.ajax({
+			url: "/api/method/upload_file",
+			type: "POST",
+			data: formData,
+			processData: false,
+			contentType: false,
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+		})
+			.then((res) => {
+				const file_url = res.message && res.message.file_url;
+				if (!file_url) throw new Error("upload_file returned no file_url");
+				pendingRoomAttachment = { file_url, file_name: file.name };
+				render_pending_attachment_preview();
+			})
+			.catch(() => {
+				pendingRoomAttachment = null;
+				render_pending_attachment_preview();
+				frappe.show_alert({ message: __("Could not upload the file."), indicator: "red" });
+			});
+	}
+
+	function render_pending_attachment_preview() {
+		const $preview = $roomsView.find(".kashef-chat-room-attach-preview");
+		if (!$preview.length) return;
+
+		if (!pendingRoomAttachment) {
+			$preview.hide().empty();
+			return;
+		}
+
+		$preview.empty().show();
+		$('<span class="kashef-chat-room-attach-name"></span>').text("📎 " + pendingRoomAttachment.file_name).appendTo($preview);
+		$('<button class="kashef-chat-room-attach-remove">&times;</button>')
+			.on("click", () => {
+				pendingRoomAttachment = null;
+				render_pending_attachment_preview();
+			})
+			.appendTo($preview);
+	}
+
+	function send_current_room_message() {
+		const room_name = state.collab.current_room;
+		if (!room_name) return;
+
+		const $input = $roomsView.find(".kashef-chat-dm-input");
 		const text = ($input.val() || "").trim();
-		if (!text) return;
+		const attachment = pendingRoomAttachment ? pendingRoomAttachment.file_url : null;
+		if (!text && !attachment) return;
 
 		$input.val("");
+		const staged_attachment = pendingRoomAttachment;
+		pendingRoomAttachment = null;
+		render_pending_attachment_preview();
+
 		frappe
 			.call({
-				method: "kashef_chat.api.collaborate.send_direct_message",
-				args: { recipient: other_user, content: text },
+				method: "kashef_chat.api.collaborate.send_room_message",
+				args: { room_name, content: text, attachment: attachment || undefined },
 			})
-			.then(() => load_dm_thread(other_user))
+			.then(() => {
+				play_notification_cue("send");
+				load_room_messages(room_name);
+			})
 			.catch((e) => {
 				frappe.show_alert({
 					message: e && e.message ? e.message : __("Could not send message."),
 					indicator: "red",
 				});
+				// give the user their text/attachment back rather than losing it
+				$input.val(text);
+				if (staged_attachment) {
+					pendingRoomAttachment = staged_attachment;
+					render_pending_attachment_preview();
+				}
 			});
+	}
+
+	// ------------------------------------------------- typing indicator
+
+	function notify_typing_debounced() {
+		if (!state.collab.current_room || typingDebounceTimer) return;
+		frappe.call({
+			method: "kashef_chat.api.collaborate.notify_typing",
+			args: { room_name: state.collab.current_room },
+			quiet: true,
+		});
+		typingDebounceTimer = setTimeout(() => {
+			typingDebounceTimer = null;
+		}, 2000);
+	}
+
+	function show_typing_indicator(name) {
+		const $el = $roomsView.find(".kashef-chat-typing-indicator");
+		if (!$el.length) return;
+		$el.text(__("{0} is typing…", [name])).show();
+		clearTimeout(typingClearTimer);
+		typingClearTimer = setTimeout(() => $el.hide(), 4000);
+	}
+
+	// ------------------------------------------------------------- mute
+
+	function update_room_mute_button(muted) {
+		const $btn = $roomsView.find(".kashef-chat-room-mute-btn");
+		if (!$btn.length) return;
+		$btn.toggleClass("kashef-chat-room-muted", !!muted).text(muted ? "🔕" : "🔔");
+	}
+
+	function toggle_current_room_mute($btn) {
+		const room_name = state.collab.current_room;
+		if (!room_name) return;
+		const next_muted = !$btn.hasClass("kashef-chat-room-muted");
+		frappe
+			.call({ method: "kashef_chat.api.collaborate.set_room_muted", args: { room_name, muted: next_muted ? 1 : 0 } })
+			.then(() => update_room_mute_button(next_muted));
+	}
+
+	// ------------------------------------------------------------ sounds
+
+	// Three short cues (send/receive/generic notification), synthesized
+	// with the Web Audio API rather than shipping opaque embedded audio
+	// files -- a distinct tone/duration per cue is enough to be
+	// distinguishable and, unlike a binary asset, its correctness can
+	// actually be reasoned about/reviewed as code.
+	let audioCtx = null;
+
+	function get_audio_context() {
+		if (!audioCtx) {
+			const Ctx = window.AudioContext || window.webkitAudioContext;
+			if (!Ctx) return null;
+			audioCtx = new Ctx();
+		}
+		return audioCtx;
+	}
+
+	function play_tone(freq, duration_ms) {
+		try {
+			const ctx = get_audio_context();
+			if (!ctx) return;
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = "sine";
+			osc.frequency.value = freq;
+			gain.gain.setValueAtTime(0.15, ctx.currentTime);
+			gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration_ms / 1000);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start();
+			osc.stop(ctx.currentTime + duration_ms / 1000);
+		} catch (e) {
+			// Autoplay policies etc. -- sound is a nicety, never worth
+			// surfacing an error over.
+		}
+	}
+
+	// Respects the global enable_notification_sounds switch. Per-room mute
+	// is checked by the caller before this runs for "receive" (the
+	// realtime payload already carries that specific recipient's own
+	// muted state -- see _notify_room_message -- so no extra round trip is
+	// needed here to find out).
+	function play_notification_cue(kind) {
+		const perms = state.collab.permissions || {};
+		if (perms.enable_notification_sounds === false) return;
+
+		if (kind === "send") {
+			play_tone(880, 90);
+		} else if (kind === "receive") {
+			play_tone(660, 140);
+		} else {
+			play_tone(523, 200);
+		}
 	}
 
 	function open_shared_conversation(message_name) {

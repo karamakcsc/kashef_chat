@@ -1,0 +1,126 @@
+{
+ "actions": [],
+ "creation": "2026-07-29 00:00:00.000000",
+ "doctype": "DocType",
+ "document_type": "Setup",
+ "field_order": [
+  "room_creation_section",
+  "chat_access_roles",
+  "group_room_creator_roles",
+  "public_room_creator_roles",
+  "attachments_section",
+  "allow_attachments",
+  "max_attachment_size_mb",
+  "allowed_attachment_types",
+  "features_section",
+  "enable_voice_input",
+  "enable_notification_sounds",
+  "erp_data_access_section",
+  "erp_data_access_html"
+ ],
+ "fields": [
+  {
+   "fieldname": "room_creation_section",
+   "fieldtype": "Section Break",
+   "label": "Access & Room Creation"
+  },
+  {
+   "description": "Roles allowed to open the assistant at all. Leave empty to allow every logged-in user (matches the current default behavior).",
+   "fieldname": "chat_access_roles",
+   "fieldtype": "Table MultiSelect",
+   "label": "Chat Access Roles",
+   "options": "Kashef Chat Role Multiselect"
+  },
+  {
+   "description": "Roles allowed to create Group rooms. Leave empty to disable Group room creation for everyone.",
+   "fieldname": "group_room_creator_roles",
+   "fieldtype": "Table MultiSelect",
+   "label": "Group Room Creator Roles",
+   "options": "Kashef Chat Role Multiselect"
+  },
+  {
+   "description": "Roles allowed to create Public rooms. Leave empty to disable Public room creation for everyone.",
+   "fieldname": "public_room_creator_roles",
+   "fieldtype": "Table MultiSelect",
+   "label": "Public Room Creator Roles",
+   "options": "Kashef Chat Role Multiselect"
+  },
+  {
+   "fieldname": "attachments_section",
+   "fieldtype": "Section Break",
+   "label": "Attachments"
+  },
+  {
+   "default": "1",
+   "fieldname": "allow_attachments",
+   "fieldtype": "Check",
+   "label": "Allow Attachments"
+  },
+  {
+   "default": "10",
+   "depends_on": "allow_attachments",
+   "fieldname": "max_attachment_size_mb",
+   "fieldtype": "Int",
+   "label": "Max Attachment Size (MB)"
+  },
+  {
+   "default": "pdf,png,jpg,jpeg,xlsx",
+   "depends_on": "allow_attachments",
+   "description": "Comma-separated file extensions, no dots (e.g. pdf,png,jpg).",
+   "fieldname": "allowed_attachment_types",
+   "fieldtype": "Data",
+   "label": "Allowed Attachment Types"
+  },
+  {
+   "fieldname": "features_section",
+   "fieldtype": "Section Break",
+   "label": "Features"
+  },
+  {
+   "default": "1",
+   "fieldname": "enable_voice_input",
+   "fieldtype": "Check",
+   "label": "Enable Voice Input"
+  },
+  {
+   "default": "1",
+   "fieldname": "enable_notification_sounds",
+   "fieldtype": "Check",
+   "label": "Enable Notification Sounds"
+  },
+  {
+   "fieldname": "erp_data_access_section",
+   "fieldtype": "Section Break",
+   "label": "ERP Data Access"
+  },
+  {
+   "description": "Read-only status. The assistant's actual access to ERP data is governed entirely by Frappe Assistant Core's own permission model (per-user Assistant Enabled flag + FAC's own tool/role settings) -- this section only reports on it and links to FAC's own settings, it does not duplicate or override that model.",
+   "fieldname": "erp_data_access_html",
+   "fieldtype": "HTML",
+   "label": "Assistant Core Status",
+   "read_only": 1
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-07-29 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kashef Chat",
+ "name": "Kashef Chat Permissions",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

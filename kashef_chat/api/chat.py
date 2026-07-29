@@ -4,6 +4,7 @@ import frappe
 from frappe import _
 
 from kashef_chat.api import agent as agent_loop
+from kashef_chat.collaborate import settings as permissions_settings
 from kashef_chat.history import notes_store
 
 SYSTEM_CONTEXT_PLACEHOLDER = "{{SYSTEM_CONTEXT}}"
@@ -15,14 +16,20 @@ CANCEL_FLAG_TTL_SEC = 180
 def get_settings():
 	"""Safe subset of settings the frontend needs to decide what to render. No API keys."""
 	settings = frappe.get_single("Kashef Chat Settings")
+	# `chat_access_roles` (Kashef Chat Permissions) gates the whole widget,
+	# same as enable_chat -- both must pass for it to render at all.
+	enable_chat = bool(settings.enable_chat) and permissions_settings.user_has_chat_access()
 	return {
-		"enable_chat": bool(settings.enable_chat),
+		"enable_chat": enable_chat,
 		"allow_user_provider_choice": bool(settings.allow_user_provider_choice),
 		"providers": (
 			[row.provider_name for row in settings.providers if row.is_enabled]
 			if settings.allow_user_provider_choice
 			else []
 		),
+		"enable_voice_input": bool(permissions_settings.get_permissions_doc().enable_voice_input)
+		if enable_chat
+		else False,
 	}
 
 

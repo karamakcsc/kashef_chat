@@ -1171,3 +1171,251 @@ Verified via `bench console` against real data: created one plain DM and
 one shared conversation for the same recipient, confirmed the breakdown
 returned exactly `{dm: 1, share: 1, department_request: 0}` (total 2,
 matching `get_unread_count()`), then cleaned up.
+
+## Restructure: 1:1-only DMs -> full room-based Chats (Direct/Group/Public)
+
+The single biggest change so far. `Kashef Chat Direct Message` (sender +
+recipient, one row per message, one implicit "room" per pair) is replaced
+by three doctypes that generalize to any number of participants:
+
+- **`Kashef Chat Room`**: `room_name` (blank for Direct -- the frontend
+  shows the other member's own name instead), `type` (Direct/Group/Public
+  -- no anonymous/Guest type, this stays internal to logged-in system
+  users only, per the spec), `last_message`/`last_activity` (denormalized
+  preview, updated on every send so the room list never needs to join
+  against messages just to render itself).
+- **`Kashef Chat Room Member`**: `room` + `user` + `last_read` (Datetime)
+  + `muted` (Check). A standalone doctype, not a child table, specifically
+  so "how many unread messages does user X have in room Y" is a plain
+  indexed query (`search_index: 1` on both `room` and `user`) instead of
+  needing to scan every room's child rows. (room, user) uniqueness is
+  enforced in `KashefChatRoomMember.validate()`, not a DB constraint --
+  Frappe doesn't have a clean way to declare a composite-unique index via
+  DocField JSON, and this doctype's own write paths all go through
+  `_ensure_membership()`/explicit creation anyway.
+- **`Kashef Chat Message`**: `room` + `sender` + `content` + `attachment`
+  (Data -- the uploaded file's `file_url`, nullable) + `reference_note`
+  (unchanged from the old doctype -- still how "Share this conversation"
+  works, see below).
+
+**Migration** (`patches/v0_2/migrate_dm_to_rooms.py`, `[post_model_sync]`
+in patches.txt so the new tables already exist when it runs): for every
+old Direct Message row, finds-or-creates a Direct room for that
+sender/recipient pair (with Room Member rows for both) and copies the
+message across, preserving its original `creation` timestamp exactly
+(overwritten via `frappe.db.set_value` after insert, since `insert()`
+itself always stamps `now()`) so migrated history keeps its real order.
+
+**Read-state is reconstructed, not copied 1:1** -- the two models
+represent it differently (per-message `read` on the old doctype vs. a
+per-member `last_read` cursor on the new one). This is exact, not
+approximate, because `get_thread`'s own prior behavior (see the DM-inbox
+section above) always marked *every* currently-unread message from a
+sender to a recipient as read in one batch the moment the recipient
+opened that thread -- real data never has "gaps", read status only ever
+advances forward through a conversation. That guarantee makes a member's
+reconstructed `last_read` exactly right: the latest timestamp among (a)
+messages they sent (trivially seen) and (b) messages sent *to* them that
+were already marked read.
+
+**Deliberately additive, not destructive**: the old doctype's files and
+table are left in place rather than dropped. A schema-replacement
+migration that also deletes the source data in the same step has no way
+back if something about the conversion turns out wrong after the fact --
+leaving the old table as inert legacy data (its permission hooks stay
+wired too, just unused by any code from this point on) costs nothing and
+means the original records stay available for comparison indefinitely.
+
+**Verified against this site's real, live data before considering the
+migration done** (not a synthetic fixture): 11 real messages existed
+between two actual users (a whole real conversation, including two
+genuine "Share this conversation" shares with real Notes attached, one of
+which the user had deliberately asked to be left in place from earlier
+testing). Ran the migration, then compared every single migrated
+message's sender/content/reference_note/creation against the original 11
+rows one-by-one -- byte-for-byte identical, in the same order, both
+referenced Notes still resolvable, and the old table's 11 rows still
+present and untouched. Exactly 1 Room + 2 Room Members were created (both
+users' `last_read` correctly reconstructed to the final message's
+timestamp, since all 11 were already read).
+
+### New Room-based API surface (`api/collaborate.py`)
+
+`list_rooms(room_type=None)`: rooms visible to the current user -- their
+own Direct/Group rooms plus *every* Public room, joined or not (Public
+rooms are listable/joinable by any system user with no invite, per the
+spec; `room_permission_query_conditions` already encodes exactly this, so
+`list_rooms` just calls `frappe.get_list` and gets it for free). Enriched
+per-row with unread_count/muted (only for rooms already joined -- an
+unvisited Public room shows no unread badge rather than a misleading
+"every message ever posted" count) and, for Direct rooms, the other
+participant's identity.
+
+`create_direct_room`/`create_group_room`/`create_public_room`: Direct has
+no permission gate (matches today's behavior); Group/Public both check
+`kashef_chat.collaborate.settings.user_can_create_group_rooms`/
+`user_can_create_public_rooms` first (see Permissions doctype below) and
+raise a `PermissionError` otherwise. `_get_or_create_direct_room` finds an
+existing Direct room by intersecting each user's own Room Member list
+(there's no clean single-query way to express "exactly these two members
+and no one else"), filtered down to `type=Direct` so a Group room the
+same two users happen to also share doesn't get mistaken for one.
+
+`get_room_messages`/`send_room_message`: both call `_require_membership`,
+which auto-joins (creates a Room Member row) for Public rooms and throws
+for Direct/Group rooms the user isn't already in. `send_room_message`
+validates an attachment (see below), updates the room's
+`last_message`/`last_activity` and the sender's own `last_read` (so their
+own message never counts as unread to themselves), and notifies other
+members.
+
+`notify_typing`: fires once per call (debouncing is the frontend's job,
+see below), targeting each other room member individually via
+`frappe.publish_realtime(..., user=member)` rather than a Socket.IO
+broadcast room. The task's own reference (frappe/chat's `set_typing`)
+suggested a `room=` broadcast-scoped event; that requires the client to
+explicitly join that Socket.IO room first, which is its own bit of
+subscribe/unsubscribe lifecycle to get right. Reusing the exact
+targeted-publish pattern already proven correct for
+`kashef_chat_room_message`/the old `kashef_chat_dm` was the safer choice
+given there's no browser available in this environment to verify a new
+mechanism actually works -- same tradeoff called out explicitly at the
+time.
+
+`set_room_muted`: toggles the current user's own Room Member row.
+
+### Attachments
+
+Upload goes through Frappe's own `/api/method/upload_file` (same endpoint
+the AI assistant's own attachment tray already uses) -- no custom upload
+endpoint. `send_room_message(attachment=<file_url>)` is what actually
+enforces the rules from Kashef Chat Permissions, since a client-side-only
+check "don't trust the client" explicitly ruled out: `_validate_attachment`
+looks up the real `File` doc by `file_url` (real size, real filename --
+not whatever the browser claimed) and rejects with a `ValidationError` if
+it's over `max_attachment_size_mb` or its extension isn't in
+`allowed_attachment_types`. Verified with real `File` docs (actual byte
+content, not a faked `file_size` field, since `File.before_insert` reads
+real bytes off disk) that both the size and type checks reject correctly
+and a valid attachment is accepted.
+
+Rendering: image extensions (`png/jpe?g/gif/bmp/webp/svg`) get an inline
+`<img>` preview bubble (wrapped in a link to the full file); everything
+else renders as a small file chip (icon + filename + download arrow) --
+both are plain `<a>` tags, not JS-driven downloads, so normal browser
+new-tab/save-as behavior all keeps working.
+
+### Kashef Chat Permissions (new Single doctype, System Manager only)
+
+One settings source shared by both `api/chat.py` (overall widget access +
+voice input) and `api/collaborate.py` (room-creation gates + attachment
+rules) via `kashef_chat/collaborate/settings.py`, so the two never check
+the same switches two different ways.
+
+- `chat_access_roles` / `group_room_creator_roles` /
+  `public_room_creator_roles`: three `Table MultiSelect` fields sharing
+  one child doctype (`Kashef Chat Role Multiselect`, a single `Role` Link
+  field) -- Frappe supports multiple Table MultiSelect fields pointing at
+  the same child doctype (each field's own rows are scoped by
+  `parentfield` automatically), so one tiny child doctype covers all
+  three instead of three near-identical ones.
+- **Deliberately asymmetric empty-list defaults**: empty
+  `chat_access_roles` means *everyone* (matches the widget's behavior
+  before this doctype existed -- installing it shouldn't silently lock
+  anyone out), while empty `group_room_creator_roles`/
+  `public_room_creator_roles` means *nobody* (Group/Public room creation
+  is a new capability that shouldn't silently turn on for every user the
+  moment this doctype is installed). System Manager always bypasses all
+  three gates, consistent with every other permission check in this app.
+- Attachment rules (`allow_attachments`, `max_attachment_size_mb`,
+  `allowed_attachment_types`) and the two feature switches
+  (`enable_voice_input`, `enable_notification_sounds`) are plain fields
+  read via `get_effective_settings()`.
+- "ERP Data Access" section: a read-only HTML field populated client-side
+  (`kashef_chat_permissions.js`) via a whitelisted
+  `get_assistant_status()` call -- reports "N of M users have Assistant
+  Enabled" (the exact same `assistant_enabled` User field
+  `integrations/fac_bridge.py` already checks per tool call) plus a button
+  routing to FAC's own **Assistant Core Settings** page. Explicitly
+  read-only and non-duplicating by design: this section reports on FAC's
+  permission model, it never writes to it or reimplements any part of it.
+
+Verified via `bench console`: `get_assistant_status()` returns real counts
+from this site's actual User records (not a stub), and the Single
+doctype's defaults (`chat_access_roles`/`group_room_creator_roles` both
+empty, `enable_voice_input`/`enable_notification_sounds` both on,
+`max_attachment_size_mb: 10`, `allowed_attachment_types:
+pdf,png,jpg,jpeg,xlsx`) all match the JSON schema's declared defaults on
+a fresh Single record with zero prior configuration -- i.e. a brand new
+install gets exactly the documented out-of-the-box behavior with no
+manual setup step required.
+
+### Typing indicator, notification sounds, and per-room mute (frontend)
+
+Typing: the composer's textarea fires a debounced
+(`kashef_chat.api.collaborate.notify_typing`, at most once per 2s while
+actively typing) realtime notice; the receiving end shows "X is
+typing…" below the thread and auto-hides it after 4s of no further
+typing events (a new message arriving also naturally supersedes it, since
+the thread reloads).
+
+Sounds: three cues (send/receive/generic notification), synthesized with
+the Web Audio API (`OscillatorNode` + a short exponential gain ramp)
+rather than shipping embedded binary audio assets this environment has no
+way to source or verify the licensing/correctness of -- a distinct
+tone/duration per cue is enough to be distinguishable, and unlike an
+opaque binary blob, the code producing them can actually be read and
+reasoned about. Gated by `enable_notification_sounds` (global) and, for
+"receive", by that specific room's own mute state -- computed
+per-recipient server-side in `_notify_room_message` and folded into each
+member's own realtime payload (`"muted": bool(member.muted)`), rather
+than the frontend needing a second round trip (e.g. `list_rooms`) just to
+find out whether to play a sound, since mute is inherently
+per-recipient and a single shared broadcast payload can't carry one
+"muted" value valid for every recipient at once.
+
+The generic "notification" cue (department requests, per the spec's own
+example) can't simply hook Frappe's generic `notification` realtime event
+directly, because that event carries no payload identifying *which*
+notification just arrived and fires for every notification in the whole
+system -- mentions, assignments, anything. Naively playing a sound on
+every occurrence would mean a sound for unrelated core Frappe activity
+too. Instead, the count of unread department-request notifications is
+tracked across calls (`lastKnownDeptRequestUnread`); the cue only plays
+when that specific count goes up. A baseline is established once at
+startup (`check_new_department_requests()` in `init_collaborate()`)
+specifically so the very first "notification" event of a session doesn't
+misfire against an unset baseline.
+
+**Known, deliberate gap**: the spec's own phrasing ("new room invite, new
+department request, etc.") implies group-room invitations should also
+trigger the generic cue -- but there's currently no notification of any
+kind sent when someone is added to a Group room (only sending a message
+in a room notifies anyone). Building that out would mean a genuinely new
+notification pathway, not a small addition, so it was left out rather
+than silently bolted on; flagging it here rather than pretending it's
+covered.
+
+### Mute
+
+A bell icon in the room header toggles `Kashef Chat Room
+Member.muted` for the current user (`set_room_muted`) -- per-room, per-
+member, independent of the `enable_notification_sounds` global switch
+(which is the master on/off; a room-level mute only ever suppresses
+sound, it doesn't affect the unread badge or the message itself still
+arriving).
+
+### Collaborate menu changes
+
+"Message a colleague" is renamed **"Chats"** (icon unchanged, 💬) since it
+now covers Direct/Group/Public rooms, not just 1:1 messages -- a UI
+decision made to match the room-list-with-tabs screen the spec itself
+describes, not an explicit label request. Its badge key changed from
+`dm` to `rooms` in `get_unread_counts_breakdown()`'s response
+accordingly; `share` and `department_request` are unchanged. "Share this
+conversation" and "Send request to a department" are otherwise
+unaffected by this restructure -- sharing now creates/reuses a Direct
+room under the hood (via the same `_get_or_create_direct_room` room
+creation/lookup Chats itself uses) instead of a bare
+`Kashef Chat Direct Message` row, and department requests were never
+rooms in the first place.

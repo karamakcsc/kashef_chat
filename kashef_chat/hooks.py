@@ -146,19 +146,27 @@ after_migrate = ["kashef_chat.setup.seed_defaults.seed_system_prompt"]
 # -----------
 # Permissions evaluated in scripted ways
 
-# Row-level visibility for the Collaborate feature's two doctypes -- both
-# grant the "All" role a broad DocType-level read/write/create (see their
-# own .json permissions), narrowed per-row here to sender/recipient (direct
-# messages) or raised_by/department-member (department requests), plus
-# System Manager. See kashef_chat/collaborate/permissions.py.
+# Row-level visibility for the Collaborate feature's doctypes -- all grant
+# the "All" role a broad DocType-level read/write/create (see their own
+# .json permissions), narrowed per-row here, plus System Manager. See
+# kashef_chat/collaborate/permissions.py. "Kashef Chat Direct Message" is
+# the pre-room-model doctype, kept wired even though nothing writes to it
+# anymore (see that module's docstring); the Room/Room Member/Message
+# hooks are the room-based model that replaced it.
 permission_query_conditions = {
 	"Kashef Chat Direct Message": "kashef_chat.collaborate.permissions.direct_message_permission_query_conditions",
 	"Kashef Chat Department Request": "kashef_chat.collaborate.permissions.department_request_permission_query_conditions",
+	"Kashef Chat Room": "kashef_chat.collaborate.permissions.room_permission_query_conditions",
+	"Kashef Chat Room Member": "kashef_chat.collaborate.permissions.room_member_permission_query_conditions",
+	"Kashef Chat Message": "kashef_chat.collaborate.permissions.message_permission_query_conditions",
 }
 
 has_permission = {
 	"Kashef Chat Direct Message": "kashef_chat.collaborate.permissions.direct_message_has_permission",
 	"Kashef Chat Department Request": "kashef_chat.collaborate.permissions.department_request_has_permission",
+	"Kashef Chat Room": "kashef_chat.collaborate.permissions.room_has_permission",
+	"Kashef Chat Room Member": "kashef_chat.collaborate.permissions.room_member_has_permission",
+	"Kashef Chat Message": "kashef_chat.collaborate.permissions.message_has_permission",
 }
 
 # Document Events

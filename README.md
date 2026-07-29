@@ -13,10 +13,21 @@ searchable conversation history, tool-calling via Frappe Assistant Core
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
 with transcription, rich reply rendering (tables/charts with export to
 PDF/Excel/email and save-to-dashboard), and a **Collaborate** menu for
-plain internal messaging alongside the AI assistant — direct messages
-between colleagues, sharing an AI conversation with a colleague or a
-department, and raising a request against a department (bell-icon
-notification, same as any other Frappe notification).
+plain internal messaging alongside the AI assistant:
+
+- **Chats** — Direct/Group/Public rooms with attachments (images render
+  inline, other files as a download chip), a live "X is typing…"
+  indicator, and per-room mute.
+- **Share this conversation** — send the current AI conversation to a
+  colleague or a department; lands as a message in a Direct room with a
+  "View shared conversation" card.
+- **Send request to a department** — raises a `Kashef Chat Department
+  Request` and notifies the department's members.
+
+Both bell-icon (Notification Log) and realtime (Socket.IO) notifications
+are wired up, with click-through back into the right room/screen, and
+three short synthesized sound cues (send/receive/generic) gated by a
+global switch plus per-room mute.
 
 ### Prerequisites
 
@@ -76,15 +87,34 @@ prompt) is already set to sensible defaults by the doctype schema itself
 and by the `after_migrate` hook (`setup/seed_defaults.py`), so a fresh
 install is otherwise immediately usable once the above two are filled in.
 
-**Collaborate** (colleague messaging, sharing a conversation, department
-requests) needs no configuration of its own — but "share with a
-department" and "send a request to a department" both resolve a
-Department to a person via `Employee.department` + `Employee.user_id`
-(there's no head-of-department field on the core `Department` doctype
-itself — see `kashef_chat/collaborate/department.py`), so a department
-with no linked, active Employee record will fail with a clear error
-rather than silently going nowhere. Messaging a specific colleague
-directly has no such dependency.
+**Collaborate** needs no configuration to start using Direct chats or
+Share this conversation. Two things are worth knowing:
+
+- "Share with a department" and "send a request to a department" both
+  resolve a Department to a person via `Employee.department` +
+  `Employee.user_id` (there's no head-of-department field on the core
+  `Department` doctype itself — see `kashef_chat/collaborate/department.py`),
+  so a department with no linked, active Employee record will fail with a
+  clear error rather than silently going nowhere.
+- **Group and Public room creation are off by default.** A System Manager
+  opens **Kashef Chat Permissions** (Desk) to grant specific roles
+  `Group Room Creator Roles` / `Public Room Creator Roles` — until then,
+  only Direct chats can be started (System Managers can always create any
+  room type). The same doctype also holds attachment rules (allow/max
+  size/allowed extensions, defaults: on, 10 MB, pdf/png/jpg/jpeg/xlsx),
+  the `Enable Voice Input` / `Enable Notification Sounds` switches, and a
+  read-only "ERP Data Access" panel reporting how many users have
+  Assistant Enabled (with a link to Frappe Assistant Core's own settings —
+  it only reports status, it never overrides FAC's own permission model).
+  `Chat Access Roles` on the same doctype gates the whole widget, same as
+  `Enable Chat` on Kashef Chat Settings; leave it empty to keep the
+  existing "everyone" behavior.
+
+Upgrading from an older install: a migration patch runs automatically on
+`bench migrate` and converts any existing 1:1 messages into the new
+room-based model with no data loss (verified against real data before
+this was shipped — see `INTEGRATION_NOTES.md`). The old storage is left
+in place afterward rather than deleted.
 
 ### Contributing
 

@@ -1,10 +1,18 @@
-"""Row-level visibility for the two Collaborate doctypes. Both grant the
+"""Row-level visibility for the Collaborate doctypes. All of them grant the
 `All` role a broad read/write/create at the DocType-permission level (so the
 usual `frappe.get_list`/`frappe.get_doc` permission gate doesn't reject
 everyone up front) and narrow it down per-row here -- same two-hook pattern
 `frappe.desk.doctype.notification_log` itself uses for "only see your own
 notifications" (get_permission_query_conditions for list views/reports,
 has_permission for single-doc reads/writes).
+
+`direct_message_*`/`department_request_*` are the original DM-only model's
+hooks -- kept as-is even though the DM-only doctype is no longer written to
+by any code (superseded by the room-based model below): its table is
+deliberately left in place rather than dropped as part of that migration
+(see patches/v0_2/migrate_dm_to_rooms.py's own docstring for why), so its
+permission hooks stay wired too rather than leaving an unscoped, unused
+doctype sitting around.
 """
 
 import frappe
@@ -57,3 +65,95 @@ def department_request_has_permission(doc, user=None, permission_type=None):
 	if doc.raised_by == user:
 		return True
 	return user in resolve_department_users(doc.department)
+
+
+# --------------------------------------------------------------- rooms
+
+
+def _is_room_member(room, user):
+	return bool(frappe.db.exists("Kashef Chat Room Member", {"room": room, "user": user}))
+
+
+def _is_public_room(room):
+	return frappe.db.get_value("Kashef Chat Room", room, "type") == "Public"
+
+
+def room_permission_query_conditions(user=None):
+	"""Public rooms are listable by anyone; Direct/Group rooms only by their
+	own members."""
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return ""
+
+	user_esc = frappe.db.escape(user)
+	return (
+		f"(`tabKashef Chat Room`.type = 'Public'"
+		f" or `tabKashef Chat Room`.name in ("
+		f"  select room from `tabKashef Chat Room Member` where user = {user_esc}"
+		f"))"
+	)
+
+
+def room_has_permission(doc, user=None, permission_type=None):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	if doc.type == "Public":
+		return True
+	return _is_room_member(doc.name, user)
+
+
+def room_member_permission_query_conditions(user=None):
+	"""A membership row is visible to: the member themself, anyone who
+	shares that room (so participants can see who else is in it), or
+	anyone at all if the room is Public."""
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return ""
+
+	user_esc = frappe.db.escape(user)
+	return (
+		f"(`tabKashef Chat Room Member`.user = {user_esc}"
+		f" or `tabKashef Chat Room Member`.room in ("
+		f"  select room from `tabKashef Chat Room Member` where user = {user_esc}"
+		f")"
+		f" or `tabKashef Chat Room Member`.room in ("
+		f"  select name from `tabKashef Chat Room` where type = 'Public'"
+		f"))"
+	)
+
+
+def room_member_has_permission(doc, user=None, permission_type=None):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	if doc.user == user:
+		return True
+	if _is_public_room(doc.room):
+		return True
+	return _is_room_member(doc.room, user)
+
+
+def message_permission_query_conditions(user=None):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return ""
+
+	user_esc = frappe.db.escape(user)
+	return (
+		f"(`tabKashef Chat Message`.room in ("
+		f"  select room from `tabKashef Chat Room Member` where user = {user_esc}"
+		f")"
+		f" or `tabKashef Chat Message`.room in ("
+		f"  select name from `tabKashef Chat Room` where type = 'Public'"
+		f"))"
+	)
+
+
+def message_has_permission(doc, user=None, permission_type=None):
+	user = user or frappe.session.user
+	if _is_system_manager(user):
+		return True
+	if _is_public_room(doc.room):
+		return True
+	return _is_room_member(doc.room, user)
