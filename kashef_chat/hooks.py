@@ -8,7 +8,15 @@ app_license = "mit"
 # Apps
 # ------------------
 
-# required_apps = []
+# kashef_chat's tool-calling agent loop is built entirely on Frappe
+# Assistant Core's in-process ToolRegistry (see integrations/fac_bridge.py)
+# -- without it installed, `bench install-app kashef_chat` would succeed but
+# every chat would silently run with zero tools available. Declaring it
+# here makes `bench install-app kashef_chat` install it first automatically
+# (it must already be fetched into the bench via `bench get-app
+# frappe_assistant_core` -- required_apps installs an already-present app,
+# it doesn't fetch new source) instead of failing quietly at runtime.
+required_apps = ["frappe_assistant_core"]
 
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [
@@ -25,8 +33,8 @@ app_license = "mit"
 # ------------------
 
 # include js, css files in header of desk.html
-# app_include_css = "/assets/kashef_chat/css/kashef_chat.css"
-# app_include_js = "/assets/kashef_chat/js/kashef_chat.js"
+app_include_css = "kashef_chat.bundle.css"
+app_include_js = "kashef_chat.bundle.js"
 
 # include js, css files in header of web template
 # web_include_css = "/assets/kashef_chat/css/kashef_chat.css"
@@ -87,6 +95,18 @@ app_license = "mit"
 
 # before_install = "kashef_chat.install.before_install"
 # after_install = "kashef_chat.install.after_install"
+
+# Fixtures
+# --------
+
+fixtures = [
+	{"doctype": "Dashboard Chart Source", "filters": {"name": ["in", ["Kashef Chat Chart"]]}},
+]
+
+# Migration
+# ------------
+
+after_migrate = ["kashef_chat.setup.seed_defaults.seed_system_prompt"]
 
 # Uninstallation
 # ------------

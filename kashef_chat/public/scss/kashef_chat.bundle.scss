@@ -1,0 +1,978 @@
+// Colors are pulled from Frappe Desk's own CSS custom properties (see
+// apps/frappe/frappe/public/scss/common/css_variables.scss for this
+// version's actual names) rather than hardcoded hex values, so light/dark
+// mode and this site's own branding (--primary is a near-black accent here,
+// not the classic Frappe blue) just work without any extra effort.
+
+.kashef-chat-button {
+	position: fixed;
+	bottom: 24px;
+	right: 24px;
+	width: 52px;
+	height: 52px;
+	border-radius: 50%;
+	border: none;
+	// Same accent blue as .kashef-chat-avatar / .kashef-chat-send-btn.
+	background: var(--blue-600, #007be0);
+	color: var(--text-on-gray, #fff);
+	box-shadow: var(--shadow-base, 0 2px 10px rgba(0, 0, 0, 0.25));
+	cursor: pointer;
+	z-index: 1050;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transition: opacity 0.15s ease, transform 0.15s ease;
+
+	&:hover {
+		filter: brightness(1.15);
+	}
+
+	&.kashef-chat-button-hidden {
+		opacity: 0;
+		transform: scale(0.8);
+		pointer-events: none;
+	}
+}
+
+.kashef-chat-panel {
+	position: fixed;
+	top: 0;
+	right: -380px;
+	width: 380px;
+	max-width: 92vw;
+	height: 100vh;
+	background: var(--modal-bg);
+	border-left: 1px solid var(--border-color);
+	box-shadow: var(--modal-shadow, -4px 0 16px rgba(0, 0, 0, 0.15));
+	z-index: 1049;
+	display: flex;
+	flex-direction: column;
+	transition: right 0.2s ease;
+	color: var(--text-color);
+
+	&.kashef-chat-open {
+		right: 0;
+	}
+}
+
+.kashef-chat-icon-btn {
+	background: none;
+	border: none;
+	cursor: pointer;
+	font-size: 15px;
+	line-height: 1;
+	padding: 6px;
+	border-radius: 6px;
+	color: var(--text-light);
+
+	&:hover:not(:disabled) {
+		background: var(--control-bg);
+		color: var(--text-color);
+	}
+
+	&:disabled {
+		opacity: 0.4;
+		cursor: not-allowed;
+	}
+}
+
+.kashef-chat-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--border-color);
+}
+
+.kashef-chat-avatar {
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	// Frappe's own accent blue (theme-invariant token, same shade in light
+	// and dark mode -- see --text-on-light-blue, which uses this same
+	// variable as its "blue" half) instead of --primary (near-black here).
+	background: var(--blue-600, #007be0);
+	color: var(--text-on-gray, #fff);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-weight: 600;
+	flex-shrink: 0;
+}
+
+.kashef-chat-header-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.kashef-chat-title {
+	font-weight: 600;
+	font-size: 14px;
+	color: var(--text-color);
+}
+
+.kashef-chat-subtitle {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+.kashef-chat-thread {
+	flex: 1;
+	overflow-y: auto;
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+// ---------------------------------------------------------------- history
+
+.kashef-chat-history-view {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.kashef-chat-history-search {
+	position: relative;
+	margin: 10px 12px;
+	flex-shrink: 0;
+
+	.kashef-chat-history-search-icon {
+		position: absolute;
+		left: 10px;
+		top: 50%;
+		transform: translateY(-50%);
+		font-size: 12px;
+		opacity: 0.6;
+		pointer-events: none;
+	}
+}
+
+.kashef-chat-history-search-input {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 6px 10px 6px 28px;
+	border-radius: 14px;
+	border: 1px solid var(--border-color);
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 12px;
+	outline: none;
+
+	&:focus {
+		box-shadow: none;
+		border-color: var(--primary);
+	}
+}
+
+.kashef-chat-history-list {
+	flex: 1;
+	overflow-y: auto;
+	padding: 0 4px 8px;
+}
+
+.kashef-chat-history-empty {
+	text-align: center;
+	color: var(--text-muted);
+	font-size: 12px;
+	padding: 30px 20px;
+}
+
+.kashef-chat-history-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 8px;
+	border-radius: 8px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--control-bg);
+	}
+}
+
+.kashef-chat-history-row-icon {
+	width: 28px;
+	height: 28px;
+	border-radius: 50%;
+	background: var(--control-bg);
+	color: var(--text-light);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 13px;
+	flex-shrink: 0;
+}
+
+.kashef-chat-history-row-main {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.kashef-chat-history-row-title {
+	font-size: 13px;
+	color: var(--text-color);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.kashef-chat-history-row-time {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+.kashef-chat-history-row-delete {
+	background: none;
+	border: none;
+	cursor: pointer;
+	font-size: 13px;
+	color: var(--text-light);
+	flex-shrink: 0;
+	padding: 4px;
+	border-radius: 6px;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
+		color: var(--alert-text-danger, #a11);
+	}
+}
+
+.kashef-chat-history-row-confirm {
+	cursor: default;
+	gap: 8px;
+
+	&:hover {
+		background: none;
+	}
+
+	.kashef-chat-history-confirm-text {
+		flex: 1;
+		font-size: 12px;
+		color: var(--text-color);
+	}
+
+	.kashef-chat-history-confirm-yes,
+	.kashef-chat-history-confirm-cancel {
+		border: none;
+		border-radius: 10px;
+		padding: 4px 10px;
+		font-size: 12px;
+		cursor: pointer;
+	}
+
+	.kashef-chat-history-confirm-yes {
+		background: var(--alert-bg-danger, #fdd);
+		color: var(--alert-text-danger, #a11);
+	}
+
+	.kashef-chat-history-confirm-cancel {
+		background: var(--control-bg);
+		color: var(--text-color);
+	}
+}
+
+// ------------------------------------------------------------- welcome state
+
+.kashef-chat-welcome {
+	margin: auto;
+	text-align: center;
+	padding: 20px;
+	max-width: 280px;
+}
+
+.kashef-chat-welcome-icon {
+	font-size: 32px;
+	margin-bottom: 8px;
+}
+
+.kashef-chat-welcome-message {
+	font-size: 13px;
+	color: var(--text-color);
+	text-align: center;
+	margin-bottom: 14px;
+
+	.kashef-chat-text {
+		text-align: center;
+	}
+}
+
+.kashef-chat-suggestions {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.kashef-chat-suggestion-chip {
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 14px;
+	padding: 6px 12px;
+	font-size: 12px;
+	color: var(--text-color);
+	cursor: pointer;
+	text-align: left;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
+	}
+}
+
+// ----------------------------------------------------------------- messages
+
+.kashef-chat-msg {
+	position: relative;
+	max-width: 85%;
+	padding: 8px 12px;
+	border-radius: 14px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-size: 13px;
+}
+
+.kashef-chat-msg-content {
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+// Pencil/edit icon on a user (sent) bubble -- hover-visible rather than
+// always-on like the mobile app's touch UI, since a mouse-driven desktop
+// panel can afford to keep the bubble uncluttered until the user reaches for it.
+.kashef-chat-edit-btn {
+	position: absolute;
+	top: 2px;
+	left: -26px;
+	width: 22px;
+	height: 22px;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 12px;
+	line-height: 1;
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+
+	&:hover {
+		background: var(--control-bg);
+		color: var(--text-color);
+	}
+}
+
+.kashef-chat-msg-user {
+	&[dir="rtl"] .kashef-chat-edit-btn {
+		left: auto;
+		right: -26px;
+	}
+
+	&:hover .kashef-chat-edit-btn {
+		opacity: 1;
+	}
+}
+
+.kashef-chat-edit-wrap {
+	margin-top: 2px;
+}
+
+.kashef-chat-edit-textarea {
+	width: 100%;
+	box-sizing: border-box;
+	resize: none;
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 13px;
+	font-family: inherit;
+	padding: 6px 8px;
+	outline: none;
+
+	&:focus {
+		border-color: var(--primary);
+	}
+}
+
+.kashef-chat-edit-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 6px;
+	margin-top: 4px;
+
+	button {
+		font-size: 11px;
+		padding: 3px 10px;
+		border-radius: 10px;
+		border: 1px solid var(--border-color);
+		cursor: pointer;
+		background: var(--control-bg);
+		color: var(--text-color);
+
+		&:hover {
+			background: var(--bg-light-gray, var(--control-bg));
+		}
+	}
+
+	.kashef-chat-edit-confirm {
+		background: var(--blue-600, #007be0);
+		color: var(--text-on-gray, #fff);
+		border-color: transparent;
+
+		&:hover {
+			filter: brightness(1.1);
+		}
+	}
+}
+
+// Compact, muted action row under an assistant (received) message -- always
+// visible (unlike the edit pencil), but low-contrast so it doesn't compete
+// with the reply itself.
+.kashef-chat-msg-actions {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin-top: 4px;
+}
+
+.kashef-chat-action-btn {
+	width: 22px;
+	height: 22px;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	opacity: 0.75;
+	transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+
+	&:hover {
+		opacity: 1;
+		background: var(--bg-light-gray, var(--control-bg));
+		color: var(--text-color);
+	}
+
+	&.kashef-chat-action-speaking {
+		opacity: 1;
+		color: var(--blue-600, #007be0);
+	}
+
+	&.kashef-chat-action-loading {
+		opacity: 1;
+		color: var(--text-muted);
+		cursor: wait;
+		animation: kashef-chat-pulse 1s infinite ease-in-out;
+	}
+
+	&.kashef-chat-action-active {
+		opacity: 1;
+		color: var(--blue-600, #007be0);
+	}
+}
+
+.kashef-chat-msg-user {
+	align-self: flex-end;
+	// Soft blue tint instead of --primary (near-black on this site), using
+	// Frappe's own light-blue token pair -- both halves already adapt for
+	// dark mode (light: #f7fbfd/#007be0, dark: #0e2037/#5aaef2 on this
+	// version), so no hardcoded light-only color is needed.
+	background: var(--bg-light-blue, #eaf3fc);
+	color: var(--text-on-light-blue, #1b4c7a);
+	border-bottom-right-radius: 4px;
+	transition: box-shadow 0.3s ease;
+
+	// Briefly glows after Stop is pressed, as a cue that this message can be
+	// edited and resent -- same cue and ~3s duration as the mobile app's
+	// warning-colored BoxShadow around its edit button, applied here to the
+	// whole bubble since this UI doesn't have a separate edit-button target.
+	&.kashef-chat-msg-highlight {
+		box-shadow: 0 0 0 2px var(--amber-500, #e79913), 0 0 10px 2px var(--amber-500, #e79913);
+	}
+}
+
+.kashef-chat-msg-assistant {
+	align-self: flex-start;
+	background: var(--control-bg);
+	color: var(--text-color);
+	border-bottom-left-radius: 4px;
+}
+
+.kashef-chat-typing {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 12px 14px;
+
+	span {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--text-muted);
+		animation: kashef-chat-bounce 1.2s infinite ease-in-out;
+
+		&:nth-child(2) {
+			animation-delay: 0.15s;
+		}
+		&:nth-child(3) {
+			animation-delay: 0.3s;
+		}
+	}
+}
+
+@keyframes kashef-chat-bounce {
+	0%, 60%, 100% {
+		transform: translateY(0);
+		opacity: 0.5;
+	}
+	30% {
+		transform: translateY(-4px);
+		opacity: 1;
+	}
+}
+
+@keyframes kashef-chat-pulse {
+	0%, 100% {
+		opacity: 0.4;
+	}
+	50% {
+		opacity: 1;
+	}
+}
+
+.kashef-chat-error {
+	align-self: flex-start;
+	max-width: 85%;
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: var(--alert-bg-danger, #fdd);
+	color: var(--alert-text-danger, #a11);
+	font-size: 13px;
+}
+
+.kashef-chat-tool-pills {
+	align-self: flex-start;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.kashef-chat-tool-pill {
+	align-self: flex-start;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 12px;
+	padding: 3px 10px;
+	font-size: 11px;
+	color: var(--text-muted);
+	cursor: pointer;
+
+	&:hover {
+		color: var(--text-color);
+	}
+}
+
+.kashef-chat-tool-pill-details {
+	align-self: flex-start;
+	max-width: 90%;
+	font-size: 11px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	background: var(--control-bg-on-gray, var(--control-bg));
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	padding: 8px;
+	max-height: 200px;
+	overflow-y: auto;
+}
+
+.kashef-chat-text {
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.kashef-chat-doc-link {
+	text-decoration: underline;
+	cursor: pointer;
+	color: inherit;
+}
+
+.kashef-chat-inline-image {
+	max-width: 100%;
+	border-radius: 6px;
+	display: block;
+	margin: 6px 0;
+}
+
+.kashef-chat-table-wrap {
+	overflow-x: auto;
+	margin: 6px 0;
+}
+
+.kashef-chat-table {
+	border-collapse: collapse;
+	font-size: 12px;
+	width: 100%;
+
+	th, td {
+		border: 1px solid var(--border-color);
+		padding: 4px 8px;
+		text-align: left;
+	}
+
+	th {
+		background: var(--control-bg);
+		font-weight: 600;
+	}
+
+	.kashef-chat-col-numeric {
+		text-align: right;
+		font-family: monospace;
+	}
+}
+
+.kashef-chat-chart {
+	margin: 6px 0;
+}
+
+.kashef-chat-toolbar-btn {
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	padding: 3px 10px;
+	font-size: 11px;
+	color: var(--text-color);
+	cursor: pointer;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
+	}
+
+	&:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
+	}
+}
+
+.kashef-chat-table-toolbar {
+	display: flex;
+	gap: 6px;
+	margin: 2px 0 6px;
+}
+
+.kashef-chat-chart-toolbar {
+	display: flex;
+	gap: 6px;
+	margin-top: 4px;
+}
+
+.kashef-chat-pie-legend {
+	margin-top: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.kashef-chat-pie-legend-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	color: var(--text-color);
+}
+
+.kashef-chat-pie-legend-swatch {
+	width: 10px;
+	height: 10px;
+	border-radius: 2px;
+	flex-shrink: 0;
+}
+
+.kashef-chat-pie-legend-label {
+	flex: 1;
+	min-width: 0;
+}
+
+.kashef-chat-pie-legend-value {
+	color: var(--text-muted);
+	white-space: nowrap;
+	font-family: monospace;
+}
+
+.kashef-chat-dragover {
+	outline: 2px dashed var(--primary);
+	outline-offset: -4px;
+}
+
+.kashef-chat-msg-attachments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin-top: 6px;
+}
+
+.kashef-chat-msg-attachment-chip {
+	font-size: 11px;
+	background: rgba(127, 127, 127, 0.2);
+	border-radius: 10px;
+	padding: 2px 8px;
+	cursor: pointer;
+}
+
+// -------------------------------------------------------------- attachments
+
+.kashef-chat-attachment-tray {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 0 12px;
+
+	&:empty {
+		display: none;
+	}
+}
+
+.kashef-chat-attachment-chip {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	padding: 2px 6px;
+
+	.kashef-chat-attachment-private {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		white-space: nowrap;
+	}
+
+	.kashef-chat-attachment-remove {
+		background: none;
+		border: none;
+		cursor: pointer;
+		font-size: 14px;
+		line-height: 1;
+		color: var(--text-muted);
+	}
+}
+
+.kashef-chat-file-row {
+	padding: 6px 8px;
+	cursor: pointer;
+	border-radius: 4px;
+
+	&:hover {
+		background: var(--control-bg);
+	}
+}
+
+// -------------------------------------------------------------------- input
+
+.kashef-chat-footer {
+	padding: 10px 12px;
+	border-top: 1px solid var(--border-color);
+}
+
+.kashef-chat-input-row {
+	display: flex;
+	align-items: flex-end;
+	gap: 4px;
+	background: var(--control-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 20px;
+	padding: 4px 6px;
+}
+
+.kashef-chat-input {
+	flex: 1;
+	min-width: 0;
+	resize: none;
+	border: none;
+	background: transparent;
+	outline: none;
+	box-shadow: none;
+	font-size: 13px;
+	padding: 6px 4px;
+	max-height: 96px;
+	overflow-y: auto;
+	color: var(--text-color);
+
+	&:focus {
+		box-shadow: none;
+	}
+}
+
+.kashef-chat-send-btn {
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	border: none;
+	background: var(--blue-600, #007be0);
+	color: var(--text-on-gray, #fff);
+	cursor: pointer;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	font-size: 12px;
+	transition: background-color 0.15s ease;
+
+	&:hover {
+		filter: brightness(1.15);
+	}
+
+	// While a reply is generating, this same button (not a separate one)
+	// morphs into a stop control -- matches the mobile app's AnimatedSwitcher
+	// between the send arrow and Icons.stop_rounded on an error-colored circle.
+	&.kashef-chat-btn-stop {
+		background: var(--red-500, #e03636);
+		color: var(--text-on-gray, #fff);
+	}
+}
+
+// Mic idle/recording states -- reuses the shared .kashef-chat-icon-btn base
+// styling (see the header-icon rule near the top of this file), just adds
+// the recording-specific color.
+.btn-mic.kashef-chat-mic-recording {
+	color: var(--red-500, #e03636);
+}
+
+// Replaces .kashef-chat-input in the same flex slot while recording,
+// reviewing, or transcribing a voice message -- ported from the mobile
+// app's own swap of its TextField for a review row (see
+// INTEGRATION_NOTES.md), adapted here to also cover the recording and
+// transcribing phases in the same slot for a consistent layout.
+.kashef-chat-voice-panel {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 6px;
+	font-size: 12px;
+	color: var(--text-color);
+}
+
+.kashef-chat-voice-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--red-500, #e03636);
+	flex-shrink: 0;
+}
+
+// Only pulses while actively recording -- static once stopped, matching the
+// mobile app's own static (non-animated) dot in its review row.
+.kashef-chat-voice-recording .kashef-chat-voice-dot {
+	animation: kashef-chat-pulse 1s infinite ease-in-out;
+}
+
+.kashef-chat-voice-time {
+	font-variant-numeric: tabular-nums;
+	color: var(--text-color);
+	flex-shrink: 0;
+}
+
+.kashef-chat-voice-hint {
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.kashef-chat-voice-discard,
+.kashef-chat-voice-preview-btn {
+	width: 22px;
+	height: 22px;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
+		color: var(--text-color);
+	}
+}
+
+.kashef-chat-voice-discard {
+	color: var(--red-500, #e03636);
+}
+
+.kashef-chat-voice-spinner {
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	border: 2px solid var(--border-color);
+	border-top-color: var(--blue-600, #007be0);
+	flex-shrink: 0;
+	animation: kashef-chat-spin 0.8s linear infinite;
+}
+
+@keyframes kashef-chat-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.kashef-chat-attach-wrap {
+	position: relative;
+}
+
+.kashef-chat-attach-menu {
+	display: none;
+	position: absolute;
+	bottom: calc(100% + 6px);
+	left: 0;
+	background: var(--modal-bg);
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	box-shadow: var(--shadow-base, 0 2px 10px rgba(0, 0, 0, 0.15));
+	min-width: 170px;
+	z-index: 1;
+	overflow: hidden;
+}
+
+.kashef-chat-attach-menu-open .kashef-chat-attach-menu {
+	display: block;
+}
+
+.kashef-chat-attach-menu-item {
+	display: block;
+	width: 100%;
+	text-align: left;
+	background: none;
+	border: none;
+	padding: 8px 12px;
+	font-size: 12px;
+	cursor: pointer;
+	color: var(--text-color);
+
+	&:hover {
+		background: var(--control-bg);
+	}
+}

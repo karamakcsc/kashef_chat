@@ -1,0 +1,1850 @@
+// Floating Kashef Chat widget for the Desk -- the web twin of the kashef
+// mobile app. Conversations are stored as ERPNext Notes (see
+// history/notes_store.py) so they're shared with the mobile app; rendering
+// (tables/charts/open_document links/inline images) and RTL detection are
+// ported from the mobile app's message_renderer.dart so replies look and
+// behave the same on both clients.
+(function () {
+	const CHART_TAG_RX = /<chart>([\s\S]*?)<\/chart>/i;
+	const OPEN_DOC_RX = /<open_document\s+doctype="([^"]+)"\s+docname="([^"]+)"\s*\/?>/gi;
+	const DATA_IMG_RX = /data:image\/(?:png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]{100,}/gi;
+	const RTL_RANGE = [0x0590, 0x08ff];
+	const MAX_INPUT_HEIGHT = 96; // ~4 lines
+	// Same fixed palette as the mobile app's message_renderer.dart `_palette`
+	// (Color(0xFF...) -> hex), cycled by index for pie slices so cross-app
+	// chart colors stay consistent.
+	const CHART_PALETTE = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4"];
+
+	const SUGGESTIONS = [
+		__("How many open purchase orders do I have?"),
+		__("Summarize this month's sales"),
+		__("Create a new supplier"),
+	];
+
+	// Ported verbatim from the kashef mobile app's _buildWelcomeMessage() /
+	// app_localizations.dart (greetingMorning/Afternoon/Evening, assistantIntro,
+	// assistantModulesTitle, assistantModules, assistantHelpQuestion) so both
+	// clients greet the user identically.
+	const WELCOME_STRINGS = {
+		en: {
+			greetingMorning: "Good morning 🌅",
+			greetingAfternoon: "Good afternoon 🌞",
+			greetingEvening: "Good evening 🌙",
+			intro: "I'm **Kashef** — your intelligent assistant for ERPNext.",
+			modulesTitle: "I cover all system modules:",
+			modulesLine1: "🛒 Purchasing · 💰 Accounting · 👥 Human Resources",
+			modulesLine2: "📦 Inventory · 🏭 Manufacturing · 📊 Sales",
+			helpQuestion: "How can I help you today?",
+		},
+		ar: {
+			greetingMorning: "صباح الخير 🌅",
+			greetingAfternoon: "مساء الخير 🌞",
+			greetingEvening: "مساء النور 🌙",
+			intro: "أنا **كاشف** — مساعدك الذكي المتكامل لنظام ERPNext.",
+			modulesTitle: "أغطي جميع موديولات النظام:",
+			modulesLine1: "🛒 المشتريات · 💰 المحاسبة · 👥 الموارد البشرية",
+			modulesLine2: "📦 المخزون · 🏭 التصنيع · 📊 المبيعات",
+			helpQuestion: "تفضّل، بماذا أستطيع مساعدتك اليوم؟",
+		},
+	};
+
+	function welcome_language() {
+		return frappe.boot && frappe.boot.lang === "ar" ? "ar" : "en";
+	}
+
+	function build_welcome_message() {
+		const s = WELCOME_STRINGS[welcome_language()];
+		const hour = new Date().getHours();
+		const greeting = hour < 12 ? s.greetingMorning : hour < 17 ? s.greetingAfternoon : s.greetingEvening;
+		// Mirrors the mobile app's exact join: blank line between greeting /
+		// intro / modules-block / help-question, but a single newline between
+		// the modules title and its two list lines (not a blank line).
+		return [greeting, s.intro, `${s.modulesTitle}\n${s.modulesLine1}\n${s.modulesLine2}`, s.helpQuestion].join(
+			"\n\n"
+		);
+	}
+
+	let state = {
+		settings: null,
+		sessions: [],
+		current_session: null,
+		sending: false,
+		pending_attachments: [],
+		has_messages: false,
+		view: "chat",
+		active_xhr: null,
+		active_request_id: null,
+		cancelled_by_user: false,
+		// Count of persisted messages in the current thread, in server array
+		// order -- every rendered message/tool-pill-group is tagged with its
+		// own index via data-msg-index so edit-and-resend/regenerate can tell
+		// the server exactly where to truncate, and so the client can remove
+		// the matching DOM elements without a full reload.
+		message_count: 0,
+		// Voice input: recording -> reviewing -> transcribing, matching the
+		// mobile app's own three-phase flow (see toggle_recording() and
+		// INTEGRATION_NOTES.md for the exact mobile source this was ported
+		// from). Only one of recording/reviewing/transcribing is ever true.
+		voice: {
+			recorder: null,
+			stream: null,
+			chunks: [],
+			recording: false,
+			reviewing: false,
+			transcribing: false,
+			seconds: 0,
+			timer: null,
+			blob: null,
+			audio_url: null,
+			preview_audio: null,
+			preview_playing: false,
+		},
+	};
+
+	let $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
+	let $historyView, $historyList, $historySearchInput;
+	let $sendBtn, $activeTyping;
+	let $micBtn, $voicePanel;
+	let highlightTimeout;
+
+	function init() {
+		frappe.call({ method: "kashef_chat.api.chat.get_settings" }).then((r) => {
+			state.settings = r.message || {};
+			if (state.settings.enable_chat) {
+				build_widget();
+			}
+		});
+	}
+
+	function build_widget() {
+		$button = $(
+			'<button class="kashef-chat-button" title="' + __("Chat with assistant") + '">' +
+				'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+				'<path d="M12 3C7.03 3 3 6.58 3 11c0 2.39 1.19 4.53 3.08 6.01-.05.86-.33 2.02-1.08 3.24 1.6-.2 2.9-.86 3.87-1.55 1.02.34 2.13.53 3.13.53 4.97 0 9-3.58 9-8s-4.03-8-9-8Z" fill="currentColor"/>' +
+				"</svg>" +
+			"</button>"
+		).appendTo("body");
+
+		$panel = build_panel().appendTo("body");
+
+		$button.on("click", () => open_panel());
+	}
+
+	function open_panel() {
+		$panel.addClass("kashef-chat-open");
+		$button.addClass("kashef-chat-button-hidden");
+		if (!state.has_messages) render_welcome_state();
+	}
+
+	function close_panel() {
+		$panel.removeClass("kashef-chat-open");
+		$button.removeClass("kashef-chat-button-hidden");
+		// Closing the widget mid-recording shouldn't leave the mic stream
+		// open in the background (the browser tab's mic indicator would
+		// stay on with nothing visibly using it).
+		cancel_voice_flow();
+	}
+
+	function build_panel() {
+		const $p = $(
+			'<div class="kashef-chat-panel">' +
+				'<div class="kashef-chat-header kashef-chat-header-chat">' +
+					'<div class="kashef-chat-avatar">K</div>' +
+					'<div class="kashef-chat-header-text">' +
+						'<div class="kashef-chat-title">' + __("Kashef") + "</div>" +
+						'<div class="kashef-chat-subtitle">' + __("AI assistant for ERPNext") + "</div>" +
+					"</div>" +
+					'<button class="kashef-chat-icon-btn btn-history" title="' + __("Previous chats") + '">🕐</button>' +
+					'<button class="kashef-chat-icon-btn btn-new-chat" title="' + __("New chat") + '">✚</button>' +
+					'<button class="kashef-chat-icon-btn btn-close-chat" title="' + __("Close") + '">✕</button>' +
+				"</div>" +
+				'<div class="kashef-chat-header kashef-chat-header-history" style="display:none;">' +
+					'<button class="kashef-chat-icon-btn btn-back-to-chat" title="' + __("Back") + '">←</button>' +
+					'<div class="kashef-chat-header-text">' +
+						'<div class="kashef-chat-title">' + __("History") + "</div>" +
+					"</div>" +
+					'<button class="kashef-chat-icon-btn btn-history-new-chat" title="' + __("New chat") + '">✚</button>' +
+				"</div>" +
+				'<div class="kashef-chat-thread"></div>' +
+				'<div class="kashef-chat-history-view" style="display:none;">' +
+					'<div class="kashef-chat-history-search">' +
+						'<span class="kashef-chat-history-search-icon">🔍</span>' +
+						'<input type="text" class="kashef-chat-history-search-input" placeholder="' + __("Search…") + '">' +
+					"</div>" +
+					'<div class="kashef-chat-history-list"></div>' +
+				"</div>" +
+				'<div class="kashef-chat-attachment-tray"></div>' +
+				'<div class="kashef-chat-footer">' +
+					'<select class="kashef-chat-provider-select" style="display:none;"></select>' +
+					'<div class="kashef-chat-input-row">' +
+						'<div class="kashef-chat-attach-wrap">' +
+							'<button class="kashef-chat-icon-btn btn-attach-file" title="' + __("Attach") + '">📎</button>' +
+							'<div class="kashef-chat-attach-menu">' +
+								'<button class="kashef-chat-attach-menu-item btn-upload-new">' + __("Upload from device") + "</button>" +
+								'<button class="kashef-chat-attach-menu-item btn-browse-files">' + __("Browse existing files") + "</button>" +
+							"</div>" +
+						"</div>" +
+						'<button class="kashef-chat-icon-btn btn-mic" title="' + __("Voice input") + '">🎤</button>' +
+						'<textarea class="kashef-chat-input" placeholder="' + __("Ask something…") + '" rows="1" dir="auto"></textarea>' +
+						'<div class="kashef-chat-voice-panel" style="display:none;"></div>' +
+						'<button class="kashef-chat-send-btn" title="' + __("Send") + '">➤</button>' +
+					"</div>" +
+					'<input type="file" class="kashef-chat-file-input" multiple style="display:none;">' +
+				"</div>" +
+			"</div>"
+		);
+
+		$thread = $p.find(".kashef-chat-thread");
+		$textarea = $p.find(".kashef-chat-input");
+		$providerSelect = $p.find(".kashef-chat-provider-select");
+		$attachmentTray = $p.find(".kashef-chat-attachment-tray");
+		$historyView = $p.find(".kashef-chat-history-view");
+		$historyList = $p.find(".kashef-chat-history-list");
+		$historySearchInput = $p.find(".kashef-chat-history-search-input");
+		$sendBtn = $p.find(".kashef-chat-send-btn");
+		$micBtn = $p.find(".btn-mic");
+		$voicePanel = $p.find(".kashef-chat-voice-panel");
+
+		if (state.settings.allow_user_provider_choice && state.settings.providers.length) {
+			$providerSelect.show();
+			state.settings.providers.forEach((name) => {
+				$providerSelect.append($("<option>").val(name).text(name));
+			});
+		}
+
+		bind_panel_events($p);
+		return $p;
+	}
+
+	function bind_panel_events($p) {
+		$p.find(".btn-close-chat").on("click", close_panel);
+		$p.find(".btn-new-chat").on("click", () => { start_new_chat(); show_view("chat"); });
+		$p.find(".btn-history-new-chat").on("click", () => { start_new_chat(); show_view("chat"); });
+		$p.find(".btn-history").on("click", open_history_view);
+		$p.find(".btn-back-to-chat").on("click", () => show_view("chat"));
+		$historySearchInput.on("input", (e) => render_history_list(e.target.value));
+		$sendBtn.on("click", () => {
+			if (state.sending) cancel_current_generation();
+			else if (state.voice.reviewing) confirm_send_recording();
+			else send_current_message();
+		});
+		$micBtn.on("click", toggle_recording);
+
+		const $attachWrap = $p.find(".kashef-chat-attach-wrap");
+		$p.find(".btn-attach-file").on("click", (e) => {
+			e.stopPropagation();
+			$attachWrap.toggleClass("kashef-chat-attach-menu-open");
+		});
+		$(document).on("click", () => $attachWrap.removeClass("kashef-chat-attach-menu-open"));
+		$p.find(".btn-upload-new").on("click", () => {
+			$attachWrap.removeClass("kashef-chat-attach-menu-open");
+			$p.find(".kashef-chat-file-input").trigger("click");
+		});
+		$p.find(".btn-browse-files").on("click", () => {
+			$attachWrap.removeClass("kashef-chat-attach-menu-open");
+			open_file_browser();
+		});
+
+		$p.find(".kashef-chat-file-input").on("change", (e) => {
+			Array.from(e.target.files || []).forEach(add_pending_file);
+			e.target.value = "";
+		});
+
+		$textarea.on("keydown", (e) => {
+			if (e.key === "Enter" && !e.shiftKey) {
+				e.preventDefault();
+				send_current_message();
+			}
+		});
+		$textarea.on("input", () => {
+			$textarea.attr("dir", detect_dir($textarea.val() || ""));
+			auto_grow_textarea();
+		});
+
+		const $dropZone = $p.find(".kashef-chat-thread");
+		$dropZone.on("dragover", (e) => { e.preventDefault(); $dropZone.addClass("kashef-chat-dragover"); });
+		$dropZone.on("dragleave", () => $dropZone.removeClass("kashef-chat-dragover"));
+		$dropZone.on("drop", (e) => {
+			e.preventDefault();
+			$dropZone.removeClass("kashef-chat-dragover");
+			const files = (e.originalEvent.dataTransfer && e.originalEvent.dataTransfer.files) || [];
+			Array.from(files).forEach(add_pending_file);
+		});
+	}
+
+	function auto_grow_textarea() {
+		$textarea.css("height", "auto");
+		const next = Math.min($textarea.prop("scrollHeight"), MAX_INPUT_HEIGHT);
+		$textarea.css("height", next + "px");
+	}
+
+	// ---------------------------------------------------------------- sessions
+
+	function load_sessions() {
+		return frappe.call({ method: "kashef_chat.api.chat.list_sessions" }).then((r) => {
+			state.sessions = r.message || [];
+		});
+	}
+
+	function show_view(view) {
+		state.view = view;
+		const isHistory = view === "history";
+		$panel.find(".kashef-chat-header-chat").toggle(!isHistory);
+		$panel.find(".kashef-chat-header-history").toggle(isHistory);
+		$thread.toggle(!isHistory);
+		$historyView.toggle(isHistory);
+		$panel.find(".kashef-chat-footer").toggle(!isHistory);
+		$attachmentTray.toggle(!isHistory);
+	}
+
+	function open_history_view() {
+		show_view("history");
+		$historySearchInput.val("");
+		$historyList.html('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+		load_sessions().then(() => render_history_list(""));
+	}
+
+	const HISTORY_TITLE_PREFIX = "AI Chat — ";
+
+	function history_display_title(title) {
+		title = title || "";
+		return title.startsWith(HISTORY_TITLE_PREFIX) ? title.slice(HISTORY_TITLE_PREFIX.length) : title;
+	}
+
+	function render_history_list(filterText) {
+		$historyList.empty();
+
+		if (!state.sessions.length) {
+			$historyList.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(
+					__("No conversations yet. Start a new chat to see it here.")
+				)
+			);
+			return;
+		}
+
+		const filter = (filterText || "").trim().toLowerCase();
+		const filtered = filter
+			? state.sessions.filter((s) => history_display_title(s.title).toLowerCase().includes(filter))
+			: state.sessions;
+
+		if (!filtered.length) {
+			$historyList.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(__("No matching conversations."))
+			);
+			return;
+		}
+
+		filtered.forEach((s) => $historyList.append(render_history_row(s)));
+	}
+
+	function render_history_row(session) {
+		const $row = $('<div class="kashef-chat-history-row"></div>');
+		const $icon = $('<div class="kashef-chat-history-row-icon">💬</div>');
+		const $main = $('<div class="kashef-chat-history-row-main"></div>');
+		const $title = $('<div class="kashef-chat-history-row-title"></div>').text(
+			history_display_title(session.title) || session.name
+		);
+		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
+			frappe.datetime.comment_when(session.modified)
+		);
+		$main.append($title, $time);
+		const $delete = $(
+			'<button class="kashef-chat-history-row-delete" title="' + __("Delete") + '">🗑</button>'
+		);
+
+		$row.append($icon, $main, $delete);
+
+		$row.on("click", () => {
+			open_session(session.name);
+			show_view("chat");
+		});
+		$delete.on("click", (e) => {
+			e.stopPropagation();
+			$row.replaceWith(render_history_confirm_row(session));
+		});
+
+		return $row;
+	}
+
+	function render_history_confirm_row(session) {
+		const $row = $('<div class="kashef-chat-history-row kashef-chat-history-row-confirm"></div>');
+		const $text = $('<span class="kashef-chat-history-confirm-text"></span>').text(
+			__("Delete this conversation?")
+		);
+		const $yes = $('<button class="kashef-chat-history-confirm-yes"></button>').text(__("Yes"));
+		const $cancel = $('<button class="kashef-chat-history-confirm-cancel"></button>').text(__("Cancel"));
+
+		$yes.on("click", (e) => {
+			e.stopPropagation();
+			frappe
+				.call({ method: "kashef_chat.api.chat.delete_session", args: { session_name: session.name } })
+				.then(() => {
+					state.sessions = state.sessions.filter((s) => s.name !== session.name);
+					if (state.current_session === session.name) {
+						start_new_chat();
+					}
+					render_history_list($historySearchInput.val());
+				})
+				.catch((e2) => {
+					frappe.show_alert({
+						message: e2 && e2.message ? e2.message : __("Could not delete conversation."),
+						indicator: "red",
+					});
+				});
+		});
+		$cancel.on("click", (e) => {
+			e.stopPropagation();
+			$row.replaceWith(render_history_row(session));
+		});
+
+		$row.append($text, $yes, $cancel);
+		return $row;
+	}
+
+	function start_new_chat() {
+		cancel_voice_flow();
+		state.current_session = null;
+		state.has_messages = false;
+		state.message_count = 0;
+		$thread.empty();
+		render_welcome_state();
+	}
+
+	function open_session(session_name) {
+		cancel_voice_flow();
+		state.current_session = session_name;
+		$thread.empty();
+		frappe.call({
+			method: "kashef_chat.api.chat.get_session",
+			args: { session_name },
+		}).then((r) => {
+			const messages = (r.message && r.message.messages) || [];
+			state.has_messages = messages.length > 0;
+			state.message_count = messages.length;
+			if (!state.has_messages) {
+				render_welcome_state();
+			} else {
+				messages.forEach((m, i) => render_message(m.r, m.t, m.at, i));
+			}
+			scroll_to_bottom();
+		});
+	}
+
+	// ------------------------------------------------------------- welcome state
+
+	function render_welcome_state() {
+		$thread.empty();
+		const $welcome = $(
+			'<div class="kashef-chat-welcome">' +
+				'<div class="kashef-chat-welcome-icon">✨</div>' +
+				'<div class="kashef-chat-welcome-message"></div>' +
+				'<div class="kashef-chat-suggestions"></div>' +
+			"</div>"
+		);
+		const $message = $welcome.find(".kashef-chat-welcome-message");
+		$message.attr("dir", welcome_language() === "ar" ? "rtl" : "ltr");
+		render_text_segment($message, build_welcome_message());
+		const $chips = $welcome.find(".kashef-chat-suggestions");
+		SUGGESTIONS.forEach((text) => {
+			$("<button>").addClass("kashef-chat-suggestion-chip").text(text).on("click", () => {
+				$textarea.val(text).trigger("focus");
+				auto_grow_textarea();
+			}).appendTo($chips);
+		});
+		$thread.append($welcome);
+	}
+
+	// -------------------------------------------------------------- attachments
+
+	function add_pending_file(file) {
+		state.pending_attachments.push({
+			file,
+			name: file.name,
+			mime: file.type || "application/octet-stream",
+			is_private: true,
+			uploaded: false,
+			url: null,
+			base64: null,
+		});
+		render_attachment_tray();
+	}
+
+	function render_attachment_tray() {
+		$attachmentTray.empty();
+		state.pending_attachments.forEach((att, idx) => {
+			const $chip = $(
+				'<span class="kashef-chat-attachment-chip">' +
+					'<span class="kashef-chat-attachment-name"></span>' +
+					'<label class="kashef-chat-attachment-private">' +
+						'<input type="checkbox" ' + (att.is_private ? "checked" : "") + "> " + __("Private") +
+					"</label>" +
+					'<button class="kashef-chat-attachment-remove">&times;</button>' +
+				"</span>"
+			);
+			$chip.find(".kashef-chat-attachment-name").text(att.name);
+			$chip.find("input").on("change", (e) => { att.is_private = e.target.checked; });
+			$chip.find(".kashef-chat-attachment-remove").on("click", () => {
+				state.pending_attachments.splice(idx, 1);
+				render_attachment_tray();
+			});
+			$attachmentTray.append($chip);
+		});
+	}
+
+	function open_file_browser() {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Browse existing files"),
+			fields: [{ fieldtype: "HTML", fieldname: "file_list" }],
+		});
+		dialog.show();
+		const $body = dialog.fields_dict.file_list.$wrapper;
+		$body.html('<div class="text-muted">' + __("Loading…") + "</div>");
+
+		frappe.call({
+			method: "frappe.client.get_list",
+			args: {
+				doctype: "File",
+				fields: ["name", "file_name", "file_url", "is_private"],
+				order_by: "creation desc",
+				limit_page_length: 20,
+			},
+		}).then((r) => {
+			const files = r.message || [];
+			$body.empty();
+			if (!files.length) {
+				$body.html('<div class="text-muted">' + __("No files found.") + "</div>");
+				return;
+			}
+			files.forEach((f) => {
+				const $row = $('<div class="kashef-chat-file-row"></div>')
+					.text(f.file_name || f.file_url)
+					.on("click", () => {
+						state.pending_attachments.push({
+							file: null,
+							name: f.file_name || f.file_url,
+							mime: "application/octet-stream",
+							is_private: !!f.is_private,
+							uploaded: true,
+							url: f.file_url,
+							base64: null,
+						});
+						render_attachment_tray();
+						dialog.hide();
+					});
+				$body.append($row);
+			});
+		});
+	}
+
+	function upload_attachment(att) {
+		if (att.uploaded) return Promise.resolve(att);
+		const formData = new FormData();
+		formData.append("file", att.file, att.name);
+		formData.append("is_private", att.is_private ? "1" : "0");
+		return $.ajax({
+			url: "/api/method/upload_file",
+			type: "POST",
+			data: formData,
+			processData: false,
+			contentType: false,
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+		})
+			.then((res) => {
+				att.url = res.message && res.message.file_url;
+				att.uploaded = true;
+				return att;
+			})
+			.catch(() => att);
+	}
+
+	function read_base64(file) {
+		return new Promise((resolve) => {
+			const reader = new FileReader();
+			reader.onload = () => {
+				const result = reader.result || "";
+				const comma = result.indexOf(",");
+				resolve(comma !== -1 ? result.slice(comma + 1) : "");
+			};
+			reader.onerror = () => resolve(null);
+			reader.readAsDataURL(file);
+		});
+	}
+
+	// -------------------------------------------------------------------- send
+
+	function generate_request_id() {
+		return "req_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+	}
+
+	function update_send_button() {
+		if (state.sending) {
+			$sendBtn
+				.removeClass("kashef-chat-btn-confirm-recording")
+				.addClass("kashef-chat-btn-stop")
+				.attr("title", __("Stop generating"))
+				.html("⏹");
+		} else if (state.voice.reviewing) {
+			$sendBtn
+				.removeClass("kashef-chat-btn-stop")
+				.addClass("kashef-chat-btn-confirm-recording")
+				.attr("title", __("Send recording"))
+				.html("➤");
+		} else {
+			$sendBtn.removeClass("kashef-chat-btn-stop kashef-chat-btn-confirm-recording").attr("title", __("Send")).html("➤");
+		}
+	}
+
+	// Shared by a normal send, edit-and-resend, and regenerate -- all three are
+	// "fire one agent turn, support Stop-generating on it" the same way, they
+	// only differ in which method/args to call and how to render the result.
+	// frappe.call() returns a jQuery Deferred (jqXHR) -- captured BEFORE
+	// chaining .then()/.catch() (which would return a new wrapper promise, not
+	// something with .abort() on it) so Stop can call .abort() on the real
+	// thing and actually cut the network connection, not just flip a UI flag
+	// while the request keeps running in the background.
+	function perform_agent_call(method, args) {
+		state.sending = true;
+		update_send_button();
+		$activeTyping = render_typing_indicator();
+		state.active_request_id = generate_request_id();
+		state.cancelled_by_user = false;
+
+		const call_args = Object.assign({}, args, { request_id: state.active_request_id });
+		const xhr = frappe.call({ method, args: call_args });
+		state.active_xhr = xhr;
+
+		// jQuery 3.7's Deferred has .then()/.catch() but NO .finally(), so
+		// chaining .finally() here would throw a TypeError synchronously,
+		// before the response ever comes back, and state.sending would never
+		// reset. Resetting it explicitly in both branches instead.
+		return xhr
+			.then((r) => {
+				$activeTyping?.remove();
+				$activeTyping = null;
+				state.active_xhr = null;
+				state.sending = false;
+				update_send_button();
+				return r.message;
+			})
+			.catch((e) => {
+				$activeTyping?.remove();
+				$activeTyping = null;
+				state.active_xhr = null;
+				// A user-initiated Stop already reset sending/button state and
+				// hid the typing indicator synchronously in
+				// cancel_current_generation() -- don't show a fake error
+				// banner for a connection we closed on purpose (matches the
+				// mobile app's own handling of its _CancelledException).
+				if (!state.cancelled_by_user) {
+					state.sending = false;
+					update_send_button();
+				}
+				throw e;
+			});
+	}
+
+	function render_agent_reply(msg) {
+		state.current_session = msg.session_name;
+		if (!msg.cancelled) {
+			render_tool_pills(msg.reply.tool_calls, state.message_count);
+			render_message("assistant", msg.reply.content, null, state.message_count++);
+		}
+		scroll_to_bottom();
+	}
+
+	async function send_current_message() {
+		const text = ($textarea.val() || "").trim();
+		if ((!text && !state.pending_attachments.length) || state.sending) return;
+		if (state.voice.recording || state.voice.reviewing || state.voice.transcribing) return;
+
+		state.sending = true;
+		update_send_button();
+		const pending = state.pending_attachments;
+		const api_attachments = [];
+
+		for (const att of pending) {
+			if (att.file && att.mime.startsWith("image/") && !att.base64) {
+				att.base64 = await read_base64(att.file);
+			}
+			if (!att.uploaded && att.file) {
+				await upload_attachment(att);
+			}
+			api_attachments.push({
+				name: att.name,
+				mime: att.mime,
+				url: att.url,
+				is_private: att.is_private ? 1 : 0,
+				base64: att.base64 || undefined,
+			});
+		}
+
+		if (!state.has_messages) {
+			$thread.empty();
+			state.has_messages = true;
+		}
+		render_message(
+			"user",
+			text,
+			api_attachments.length ? api_attachments.map((a) => ({ n: a.name, u: a.url, p: a.is_private })) : null,
+			state.message_count++
+		);
+		$textarea.val("").attr("dir", "auto");
+		auto_grow_textarea();
+		state.pending_attachments = [];
+		render_attachment_tray();
+		scroll_to_bottom();
+
+		const wasNew = !state.current_session;
+		perform_agent_call("kashef_chat.api.chat.send_message", {
+			session_name: state.current_session,
+			message: text,
+			attachments: JSON.stringify(api_attachments),
+			provider: $providerSelect.is(":visible") ? $providerSelect.val() : undefined,
+		})
+			.then((msg) => {
+				render_agent_reply(msg);
+				if (wasNew) load_sessions();
+			})
+			.catch((e) => {
+				if (!state.cancelled_by_user) {
+					render_error(e && e.message ? e.message : __("The assistant could not respond. Please try again."));
+					scroll_to_bottom();
+				}
+			});
+	}
+
+	// Removes the message (and its tool-pills, if any) at `index` and
+	// everything rendered after it -- mirrors the server-side truncation done
+	// by edit_and_resend/regenerate so the client and the persisted Note agree
+	// on what the thread looks like without a full reload.
+	function truncate_thread_from(index) {
+		$thread
+			.children("[data-msg-index]")
+			.filter(function () {
+				return Number($(this).attr("data-msg-index")) >= index;
+			})
+			.remove();
+		state.message_count = index;
+	}
+
+	function start_edit_message(index, originalText) {
+		if (state.sending) return;
+		const $msg = $thread.find('.kashef-chat-msg-user[data-msg-index="' + index + '"]');
+		if (!$msg.length) return;
+
+		const $content = $msg.find(".kashef-chat-msg-content").first();
+		$msg.find(".kashef-chat-edit-btn").hide();
+		$content.hide();
+
+		const $textareaEl = $('<textarea class="kashef-chat-edit-textarea" rows="1"></textarea>')
+			.val(originalText)
+			.attr("dir", detect_dir(originalText));
+		const $actions = $(
+			'<div class="kashef-chat-edit-actions">' +
+				'<button class="kashef-chat-edit-cancel">' + __("Cancel") + "</button>" +
+				'<button class="kashef-chat-edit-confirm">' + __("Send") + "</button>" +
+			"</div>"
+		);
+		const $editWrap = $('<div class="kashef-chat-edit-wrap"></div>').append($textareaEl, $actions);
+		$content.after($editWrap);
+
+		const grow = () => {
+			$textareaEl.css("height", "auto");
+			$textareaEl.css("height", Math.min($textareaEl.prop("scrollHeight"), MAX_INPUT_HEIGHT) + "px");
+		};
+		$textareaEl.on("input", grow);
+		grow();
+		$textareaEl.trigger("focus");
+
+		const cancel_edit = () => {
+			$editWrap.remove();
+			$content.show();
+			$msg.find(".kashef-chat-edit-btn").show();
+		};
+
+		$actions.find(".kashef-chat-edit-cancel").on("click", cancel_edit);
+		$actions.find(".kashef-chat-edit-confirm").on("click", () => {
+			const newText = ($textareaEl.val() || "").trim();
+			if (!newText) return;
+			$editWrap.remove();
+			confirm_edit_message(index, newText);
+		});
+		$textareaEl.on("keydown", (e) => {
+			if (e.key === "Enter" && !e.shiftKey) {
+				e.preventDefault();
+				$actions.find(".kashef-chat-edit-confirm").trigger("click");
+			} else if (e.key === "Escape") {
+				cancel_edit();
+			}
+		});
+	}
+
+	function confirm_edit_message(index, newText) {
+		truncate_thread_from(index);
+		render_message("user", newText, null, state.message_count++);
+		scroll_to_bottom();
+
+		perform_agent_call("kashef_chat.api.chat.edit_and_resend", {
+			session_name: state.current_session,
+			message_index: index,
+			edited_text: newText,
+			provider: $providerSelect.is(":visible") ? $providerSelect.val() : undefined,
+		})
+			.then(render_agent_reply)
+			.catch((e) => {
+				if (!state.cancelled_by_user) {
+					render_error(e && e.message ? e.message : __("Could not resend message."));
+					scroll_to_bottom();
+				}
+			});
+	}
+
+	function do_regenerate(index) {
+		if (state.sending) return;
+		truncate_thread_from(index);
+		scroll_to_bottom();
+
+		perform_agent_call("kashef_chat.api.chat.regenerate", {
+			session_name: state.current_session,
+			message_index: index,
+			provider: $providerSelect.is(":visible") ? $providerSelect.val() : undefined,
+		})
+			.then(render_agent_reply)
+			.catch((e) => {
+				if (!state.cancelled_by_user) {
+					render_error(e && e.message ? e.message : __("Could not regenerate this reply."));
+					scroll_to_bottom();
+				}
+			});
+	}
+
+	function cancel_current_generation() {
+		if (!state.sending) return;
+		state.cancelled_by_user = true;
+
+		state.active_xhr?.abort();
+		state.active_xhr = null;
+		$activeTyping?.remove();
+		$activeTyping = null;
+		state.sending = false;
+		update_send_button();
+
+		// Aborting our own connection above stops the CLIENT from waiting on
+		// this request, but doesn't interrupt Python already running
+		// server-side -- unlike the mobile app, where the whole tool-calling
+		// loop is client-side Dart code and closing its http.Client is enough
+		// on its own, here the loop runs entirely inside that one server
+		// request. This tells it to stop at the next turn/tool-call boundary
+		// instead of quietly finishing in the background.
+		if (state.active_request_id) {
+			frappe.call({
+				method: "kashef_chat.api.chat.cancel_generation",
+				args: { request_id: state.active_request_id },
+			});
+		}
+
+		highlight_last_user_message();
+	}
+
+	function highlight_last_user_message() {
+		const $last = $thread.find(".kashef-chat-msg-user").last();
+		if (!$last.length) return;
+
+		clearTimeout(highlightTimeout);
+		$thread.find(".kashef-chat-msg-highlight").removeClass("kashef-chat-msg-highlight");
+		$last.addClass("kashef-chat-msg-highlight");
+		highlightTimeout = setTimeout(() => {
+			$last.removeClass("kashef-chat-msg-highlight");
+		}, 3000);
+	}
+
+	// --------------------------------------------------------------------- voice
+
+	// Ported from the mobile app's toggleRecord()/_buildRecordingReview()/
+	// transcribeAndSend() (lib/ai_assistant_page.dart -- see
+	// INTEGRATION_NOTES.md for the exact source this was verified against).
+	// Same three-phase flow: recording -> reviewing -> transcribing, with
+	// auto-send on a successful transcript and no separate "edit the
+	// transcript" step (the audio review step already covers that). Ported
+	// via MediaRecorder (webm/opus) instead of mobile's native m4a/AAC
+	// recorder, and the transcription call lives server-side (api/voice.py)
+	// rather than being made directly from the client.
+
+	function toggle_recording() {
+		if (state.sending || state.voice.reviewing || state.voice.transcribing) return;
+		if (state.voice.recording) stop_recording();
+		else start_recording();
+	}
+
+	async function start_recording() {
+		if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+			frappe.show_alert({ message: __("Voice input is not supported in this browser."), indicator: "red" });
+			return;
+		}
+
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		} catch (e) {
+			frappe.show_alert({ message: __("Microphone permission denied."), indicator: "red" });
+			return;
+		}
+
+		const mimeType = pick_supported_mime_type();
+		let recorder;
+		try {
+			recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+		} catch (e) {
+			stream.getTracks().forEach((t) => t.stop());
+			frappe.show_alert({
+				message: __("Could not start recording: {0}", [(e && e.message) || e]),
+				indicator: "red",
+			});
+			return;
+		}
+
+		state.voice.stream = stream;
+		state.voice.recorder = recorder;
+		state.voice.chunks = [];
+		state.voice.recording = true;
+		state.voice.seconds = 0;
+
+		recorder.addEventListener("dataavailable", (e) => {
+			if (e.data && e.data.size > 0) state.voice.chunks.push(e.data);
+		});
+		recorder.addEventListener("stop", () => {
+			state.voice.blob = new Blob(state.voice.chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
+			state.voice.stream?.getTracks().forEach((t) => t.stop());
+			state.voice.stream = null;
+			enter_review_state();
+		});
+
+		recorder.start();
+		update_mic_button();
+		render_voice_panel_recording();
+
+		state.voice.timer = setInterval(() => {
+			state.voice.seconds++;
+			update_voice_time_display();
+		}, 1000);
+	}
+
+	function pick_supported_mime_type() {
+		const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+		if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return "";
+		return candidates.find((c) => MediaRecorder.isTypeSupported(c)) || "";
+	}
+
+	function stop_recording() {
+		if (!state.voice.recording) return;
+		clearInterval(state.voice.timer);
+		state.voice.timer = null;
+		state.voice.recording = false;
+		update_mic_button();
+		try {
+			state.voice.recorder.stop();
+		} catch (e) {
+			// already stopped
+		}
+	}
+
+	function enter_review_state() {
+		state.voice.reviewing = true;
+		state.voice.audio_url = URL.createObjectURL(state.voice.blob);
+		state.voice.preview_audio = null;
+		state.voice.preview_playing = false;
+		update_mic_button();
+		update_send_button();
+		render_voice_panel_review();
+	}
+
+	function format_mmss(totalSeconds) {
+		const m = Math.floor(totalSeconds / 60);
+		const s = totalSeconds % 60;
+		return m + ":" + String(s).padStart(2, "0");
+	}
+
+	function show_voice_panel() {
+		$textarea.hide();
+		$voicePanel.show();
+	}
+
+	function hide_voice_panel() {
+		$voicePanel
+			.hide()
+			.empty()
+			.attr("class", "kashef-chat-voice-panel");
+		$textarea.show();
+	}
+
+	function render_voice_panel_recording() {
+		$voicePanel.attr("class", "kashef-chat-voice-panel kashef-chat-voice-recording").html(
+			'<span class="kashef-chat-voice-dot"></span>' +
+				'<span class="kashef-chat-voice-time">0:00</span>' +
+				'<span class="kashef-chat-voice-hint">' +
+				__("Listening — will send automatically…") +
+				"</span>"
+		);
+		show_voice_panel();
+	}
+
+	function update_voice_time_display() {
+		$voicePanel.find(".kashef-chat-voice-time").text(format_mmss(state.voice.seconds));
+	}
+
+	function render_voice_panel_review() {
+		$voicePanel.attr("class", "kashef-chat-voice-panel kashef-chat-voice-review").html(
+			'<button class="kashef-chat-voice-discard" title="' + __("Discard") + '">🗑</button>' +
+				'<span class="kashef-chat-voice-dot"></span>' +
+				'<span class="kashef-chat-voice-time">' +
+				format_mmss(state.voice.seconds) +
+				"</span>" +
+				'<button class="kashef-chat-voice-preview-btn" title="' + __("Play") + '">▶</button>'
+		);
+		$voicePanel.find(".kashef-chat-voice-discard").on("click", discard_recording);
+		$voicePanel.find(".kashef-chat-voice-preview-btn").on("click", toggle_preview_playback);
+		show_voice_panel();
+	}
+
+	function render_voice_panel_transcribing() {
+		$voicePanel.attr("class", "kashef-chat-voice-panel kashef-chat-voice-transcribing").html(
+			'<span class="kashef-chat-voice-spinner"></span>' +
+				'<span class="kashef-chat-voice-hint">' + __("Transcribing…") + "</span>"
+		);
+		show_voice_panel();
+	}
+
+	function update_mic_button() {
+		if (state.voice.recording) {
+			$micBtn
+				.prop("disabled", false)
+				.addClass("kashef-chat-mic-recording")
+				.text("⏹")
+				.attr("title", __("Stop recording"));
+		} else if (state.voice.reviewing || state.voice.transcribing) {
+			$micBtn.prop("disabled", true).removeClass("kashef-chat-mic-recording").text("🎤").attr("title", __("Voice input"));
+		} else {
+			$micBtn.prop("disabled", false).removeClass("kashef-chat-mic-recording").text("🎤").attr("title", __("Voice input"));
+		}
+	}
+
+	function toggle_preview_playback() {
+		if (!state.voice.audio_url) return;
+		if (state.voice.preview_playing) {
+			stop_preview_playback();
+			return;
+		}
+		const audio = new Audio(state.voice.audio_url);
+		state.voice.preview_audio = audio;
+		audio.onended = () => {
+			state.voice.preview_playing = false;
+			update_preview_button();
+		};
+		audio.onerror = () => {
+			state.voice.preview_playing = false;
+			update_preview_button();
+		};
+		audio.play();
+		state.voice.preview_playing = true;
+		update_preview_button();
+	}
+
+	function stop_preview_playback() {
+		if (state.voice.preview_audio) {
+			state.voice.preview_audio.pause();
+			state.voice.preview_audio = null;
+		}
+		state.voice.preview_playing = false;
+		update_preview_button();
+	}
+
+	function update_preview_button() {
+		$voicePanel.find(".kashef-chat-voice-preview-btn").text(state.voice.preview_playing ? "⏸" : "▶");
+	}
+
+	function discard_recording() {
+		reset_voice_state();
+		hide_voice_panel();
+		update_mic_button();
+		update_send_button();
+	}
+
+	function reset_voice_state() {
+		clearInterval(state.voice.timer);
+		if (state.voice.recording) {
+			try {
+				state.voice.recorder.stop();
+			} catch (e) {
+				// already stopped
+			}
+		}
+		state.voice.stream?.getTracks().forEach((t) => t.stop());
+		stop_preview_playback();
+		if (state.voice.audio_url) URL.revokeObjectURL(state.voice.audio_url);
+
+		state.voice.recorder = null;
+		state.voice.stream = null;
+		state.voice.chunks = [];
+		state.voice.recording = false;
+		state.voice.reviewing = false;
+		state.voice.transcribing = false;
+		state.voice.seconds = 0;
+		state.voice.timer = null;
+		state.voice.blob = null;
+		state.voice.audio_url = null;
+	}
+
+	// Used when leaving the conversation the recording belongs to (closing
+	// the panel, starting a new chat, opening a different session) --
+	// distinct from discard_recording() only in that it also resets the UI
+	// unconditionally even if nothing was ever recording (safe/idempotent to
+	// call from anywhere).
+	function cancel_voice_flow() {
+		reset_voice_state();
+		hide_voice_panel();
+		update_mic_button();
+		update_send_button();
+	}
+
+	function confirm_send_recording() {
+		if (!state.voice.blob || !state.voice.reviewing) return;
+		stop_preview_playback();
+
+		const blob = state.voice.blob;
+		if (state.voice.audio_url) URL.revokeObjectURL(state.voice.audio_url);
+		state.voice.audio_url = null;
+		state.voice.reviewing = false;
+		state.voice.transcribing = true;
+		update_mic_button();
+		update_send_button();
+		render_voice_panel_transcribing();
+
+		const formData = new FormData();
+		formData.append("file", blob, "recording.webm");
+
+		$.ajax({
+			url: "/api/method/kashef_chat.api.voice.transcribe_audio",
+			type: "POST",
+			data: formData,
+			processData: false,
+			contentType: false,
+			headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+		})
+			.then((res) => {
+				const text = (res.message && res.message.text) || "";
+				reset_voice_state();
+				hide_voice_panel();
+				update_mic_button();
+				update_send_button();
+				if (text) {
+					$textarea.val(text).attr("dir", detect_dir(text));
+					send_current_message();
+				}
+			})
+			.catch((jqXHR) => {
+				reset_voice_state();
+				hide_voice_panel();
+				update_mic_button();
+				update_send_button();
+				frappe.show_alert({
+					message: extract_ajax_error_message(jqXHR, __("Could not transcribe this recording. Please try again.")),
+					indicator: "red",
+				});
+			});
+	}
+
+	function extract_ajax_error_message(jqXHR, fallback) {
+		try {
+			const raw = jqXHR.responseJSON && jqXHR.responseJSON._server_messages;
+			if (raw) {
+				const messages = JSON.parse(raw);
+				if (messages.length) {
+					const first = JSON.parse(messages[0]);
+					if (first.message) return first.message;
+				}
+			}
+		} catch (e) {
+			// fall through to fallback
+		}
+		return fallback;
+	}
+
+	// ---------------------------------------------------------------- rendering
+
+	function detect_dir(text) {
+		for (const ch of text) {
+			if (ch.charCodeAt(0) <= 0x20) continue;
+			const code = ch.codePointAt(0);
+			return code >= RTL_RANGE[0] && code <= RTL_RANGE[1] ? "rtl" : "ltr";
+		}
+		return "ltr";
+	}
+
+	function render_tool_pills(tool_calls, index) {
+		if (!tool_calls || !tool_calls.length) return;
+		// Tagged with the SAME index as the assistant reply that follows, so
+		// truncate_thread_from() removes a regenerated/edited-away reply's own
+		// tool-pills along with it even though they sit before it in the DOM.
+		const $group = $('<div class="kashef-chat-tool-pills"></div>');
+		if (typeof index === "number") $group.attr("data-msg-index", index);
+
+		tool_calls.forEach((call) => {
+			const doctype = call.input && (call.input.doctype || call.input.doctype_name);
+			const label = doctype ? __("Ran {0} on {1}", [call.name, doctype]) : __("Ran {0}", [call.name]);
+			const $pill = $(
+				'<div class="kashef-chat-tool-pill">' +
+					'<span class="kashef-chat-tool-pill-icon">🔧</span>' +
+					'<span class="kashef-chat-tool-pill-text"></span>' +
+				"</div>"
+			);
+			$pill.find(".kashef-chat-tool-pill-text").text(label);
+			const $details = $('<pre class="kashef-chat-tool-pill-details" style="display:none;"></pre>').text(
+				"Input: " + JSON.stringify(call.input, null, 2) + "\n\nOutput: " + (call.output || "")
+			);
+			$pill.on("click", () => $details.toggle());
+			$group.append($pill).append($details);
+		});
+		$thread.append($group);
+	}
+
+	function render_message(role, text, attachments, index) {
+		const side = role === "user" ? "kashef-chat-msg-user" : "kashef-chat-msg-assistant";
+		const $msg = $('<div class="kashef-chat-msg ' + side + '"></div>').attr("dir", detect_dir(text || ""));
+		if (typeof index === "number") $msg.attr("data-msg-index", index);
+
+		const $content = $('<div class="kashef-chat-msg-content"></div>');
+		render_rich_content($content, text || "");
+		$msg.append($content);
+
+		if (attachments && attachments.length) {
+			const $chips = $('<div class="kashef-chat-msg-attachments"></div>');
+			attachments.forEach((a) => {
+				const $chip = $('<span class="kashef-chat-msg-attachment-chip"></span>').text("📎 " + (a.n || ""));
+				if (a.u) {
+					$chip.attr("title", a.u).on("click", () => window.open(a.u, "_blank"));
+				}
+				$chips.append($chip);
+			});
+			$msg.append($chips);
+		}
+
+		if (role === "user" && typeof index === "number") {
+			$msg.append(build_edit_button(text || "", index));
+		} else if (role === "assistant" && typeof index === "number") {
+			$msg.append(build_assistant_actions(text || "", index));
+		}
+
+		$thread.append($msg);
+		return $msg;
+	}
+
+	// ------------------------------------------------------------ msg actions
+
+	function build_edit_button(originalText, index) {
+		const $btn = $('<button class="kashef-chat-edit-btn" title="' + __("Edit and resend") + '">✎</button>');
+		$btn.on("click", (e) => {
+			e.stopPropagation();
+			start_edit_message(index, originalText);
+		});
+		return $btn;
+	}
+
+	function build_assistant_actions(text, index) {
+		const $row = $(
+			'<div class="kashef-chat-msg-actions">' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-copy" title="' + __("Copy") + '">📋</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-speak" title="' + __("Read aloud") + '">🔊</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-up" title="' + __("Good response") + '">👍</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-down" title="' + __("Bad response") + '">👎</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-regen" title="' + __("Regenerate") + '">🔁</button>' +
+			"</div>"
+		);
+		$row.find(".kashef-chat-action-copy").on("click", () => copy_message_text(text));
+		$row.find(".kashef-chat-action-speak").on("click", (e) => toggle_speak($(e.currentTarget), text));
+		$row.find(".kashef-chat-action-up").on("click", () => set_feedback($row, "up"));
+		$row.find(".kashef-chat-action-down").on("click", () => set_feedback($row, "down"));
+		$row.find(".kashef-chat-action-regen").on("click", () => do_regenerate(index));
+		return $row;
+	}
+
+	function copy_message_text(text) {
+		// Raw text, tags/markdown included, no cleanup -- matches the mobile
+		// app's own Clipboard.setData(ClipboardData(text: message.text)).
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(text).catch(() => fallback_copy(text));
+		} else {
+			fallback_copy(text);
+		}
+	}
+
+	function fallback_copy(text) {
+		const $tmp = $("<textarea readonly></textarea>")
+			.val(text)
+			.css({ position: "fixed", top: "-9999px" })
+			.appendTo("body");
+		$tmp.trigger("select");
+		try {
+			document.execCommand("copy");
+		} catch (e) {
+			// nothing more we can do without Clipboard API support
+		}
+		$tmp.remove();
+	}
+
+	// Only one message can be "speaking" at a time -- starting a new one always
+	// stops whichever was playing, and tapping the same button again just
+	// stops it, matching the mobile app's _toggleSpeak/_speakingIndex pattern.
+	//
+	// This used to be built on the browser's Web Speech API
+	// (speechSynthesis/SpeechSynthesisUtterance). That was abandoned after
+	// two debugging passes confirmed it's fundamentally unreliable for
+	// mixed-script text: a single utterance only speaks in the one `lang`
+	// it's given, and even splitting into per-script utterances hit a
+	// separate, documented Chrome bug where rapid back-to-back speak() calls
+	// silently drop all but a few of them. Server-side TTS (OpenAI's
+	// /v1/audio/speech, see api/voice.py) handles mixed Arabic/English text
+	// correctly in a single call -- verified directly: a 149-character mixed
+	// Arabic/English message produced 16.15s of audio vs. 2.75s for just the
+	// two Latin words the old bug used to produce, proving the full message
+	// is actually being synthesized, not silently truncated.
+	let $speaking_btn = null;
+	let active_audio = null;
+	let active_tts_xhr = null;
+
+	function toggle_speak($btn, text) {
+		if ($speaking_btn && $speaking_btn.is($btn)) {
+			stop_speaking();
+			return;
+		}
+
+		stop_speaking();
+		$speaking_btn = $btn;
+		$btn.addClass("kashef-chat-action-loading").text("⏳").attr("title", __("Loading…"));
+
+		const xhr = frappe.call({
+			method: "kashef_chat.api.voice.text_to_speech",
+			args: { text },
+		});
+		active_tts_xhr = xhr;
+
+		xhr
+			.then((r) => {
+				active_tts_xhr = null;
+				// Stop was pressed, or a different message started loading,
+				// while this request was in flight -- don't start playing
+				// into a button that's no longer the active one.
+				if (!$speaking_btn || !$speaking_btn.is($btn)) return;
+
+				const audio = new Audio("data:" + r.message.mime + ";base64," + r.message.audio_base64);
+				active_audio = audio;
+				audio.onended = stop_speaking;
+				audio.onerror = stop_speaking;
+				$btn.removeClass("kashef-chat-action-loading")
+					.addClass("kashef-chat-action-speaking")
+					.text("⏹")
+					.attr("title", __("Stop"));
+				audio.play();
+			})
+			.catch((e) => {
+				active_tts_xhr = null;
+				const wasThisBtn = $speaking_btn && $speaking_btn.is($btn);
+				stop_speaking();
+				if (wasThisBtn) {
+					frappe.show_alert({
+						message: e && e.message ? e.message : __("Could not generate speech for this message."),
+						indicator: "red",
+					});
+				}
+			});
+	}
+
+	function stop_speaking() {
+		active_tts_xhr?.abort();
+		active_tts_xhr = null;
+		if (active_audio) {
+			active_audio.pause();
+			active_audio.src = "";
+			active_audio = null;
+		}
+		if ($speaking_btn) {
+			$speaking_btn
+				.removeClass("kashef-chat-action-loading kashef-chat-action-speaking")
+				.text("🔊")
+				.attr("title", __("Read aloud"));
+			$speaking_btn = null;
+		}
+	}
+
+	// Local UI-only, never sent to the server -- matches the mobile app's own
+	// session-only message.feedback field (documented there as never persisted).
+	function set_feedback($row, value) {
+		const isSame = $row.attr("data-feedback") === value;
+		$row.find(".kashef-chat-action-up, .kashef-chat-action-down").removeClass("kashef-chat-action-active");
+		if (isSame) {
+			$row.removeAttr("data-feedback");
+		} else {
+			$row.attr("data-feedback", value);
+			$row.find(value === "up" ? ".kashef-chat-action-up" : ".kashef-chat-action-down").addClass(
+				"kashef-chat-action-active"
+			);
+		}
+	}
+
+	const MAX_CHART_STRIP_PASSES = 5;
+
+	function render_rich_content($container, text) {
+		let working = text;
+		const chart = extract_chart(working);
+		if (chart) {
+			working = working.slice(0, chart.start) + working.slice(chart.end);
+			// A reply should only ever contain one chart (per the system
+			// prompt's own rule against combining multiple visuals). If the
+			// model repeats itself and the same or another chart-shaped block
+			// appears again -- whether tag-wrapped or bare JSON -- strip it
+			// from the visible text too instead of rendering it a second time
+			// or leaking its raw JSON. Bounded loop: extract_chart always
+			// removes a non-empty range, so this terminates well before the
+			// cap in any real reply.
+			for (let i = 0; i < MAX_CHART_STRIP_PASSES; i++) {
+				const extra = extract_chart(working);
+				if (!extra) break;
+				working = working.slice(0, extra.start) + working.slice(extra.end);
+			}
+		}
+
+		const lines = working.split("\n");
+		let tableBuf = [];
+		let textBuf = [];
+
+		const flushText = () => {
+			if (textBuf.length) render_text_segment($container, textBuf.join("\n"));
+			textBuf = [];
+		};
+		const flushTable = () => {
+			if (tableBuf.length) render_table($container, tableBuf);
+			tableBuf = [];
+		};
+
+		lines.forEach((line) => {
+			const t = line.trim();
+			const isTableLine = t.startsWith("|") && t.indexOf("|", 1) !== -1;
+			if (isTableLine) {
+				flushText();
+				tableBuf.push(t);
+			} else {
+				flushTable();
+				textBuf.push(line);
+			}
+		});
+		flushText();
+		flushTable();
+
+		if (chart) render_chart($container, chart.json);
+	}
+
+	function render_text_segment($container, text) {
+		if (!text.trim()) return;
+		const $p = $('<div class="kashef-chat-text"></div>');
+
+		let lastIndex = 0;
+		const imgRx = new RegExp(DATA_IMG_RX.source, "gi");
+		let m;
+		let any = false;
+		while ((m = imgRx.exec(text)) !== null) {
+			any = true;
+			render_text_with_links($p, text.slice(lastIndex, m.index));
+			$p.append($("<img>").attr("src", m[0]).addClass("kashef-chat-inline-image"));
+			lastIndex = m.index + m[0].length;
+		}
+		render_text_with_links($p, text.slice(lastIndex));
+		if (!any && !$p.text().trim() && !$p.find("a,img").length) return;
+		$container.append($p);
+	}
+
+	const BOLD_RX = /\*\*([^*]+?)\*\*/g;
+
+	function render_text_with_links($parent, text) {
+		if (!text) return;
+
+		// Two independent regexes (open_document tags, **bold** spans) merged
+		// into one ordered pass so either can appear anywhere in the text --
+		// still built from text nodes / .text(), never raw HTML, so this stays
+		// safe against injection regardless of what the LLM or a document name
+		// contains.
+		const matches = [];
+		const docRx = new RegExp(OPEN_DOC_RX.source, "gi");
+		const boldRx = new RegExp(BOLD_RX.source, "g");
+		let m;
+		while ((m = docRx.exec(text)) !== null) {
+			matches.push({ index: m.index, length: m[0].length, type: "doc", doctype: m[1], docname: m[2] });
+		}
+		while ((m = boldRx.exec(text)) !== null) {
+			matches.push({ index: m.index, length: m[0].length, type: "bold", text: m[1] });
+		}
+		matches.sort((a, b) => a.index - b.index);
+
+		let lastIndex = 0;
+		matches.forEach((match) => {
+			if (match.index < lastIndex) return; // overlapping match, skip
+			const before = text.slice(lastIndex, match.index);
+			if (before) $parent.append(document.createTextNode(before));
+
+			if (match.type === "doc") {
+				$parent.append(
+					$("<a>")
+						.addClass("kashef-chat-doc-link")
+						.attr("href", "#")
+						.text(match.docname)
+						.on("click", (e) => {
+							e.preventDefault();
+							frappe.set_route("Form", match.doctype, match.docname);
+						})
+				);
+			} else {
+				$parent.append($("<strong>").text(match.text));
+			}
+			lastIndex = match.index + match.length;
+		});
+		const rest = text.slice(lastIndex);
+		if (rest) $parent.append(document.createTextNode(rest));
+	}
+
+	const SEP_ROW_RX = /^[|\-:\s]+$/;
+
+	function is_numeric_cell(s) {
+		const cleaned = (s || "").replace(/[,،%٪\s]/g, "").trim();
+		return cleaned !== "" && !isNaN(Number(cleaned));
+	}
+
+	function render_table($container, rawLines) {
+		const rows = [];
+		rawLines.forEach((line) => {
+			const inner = line.endsWith("|") ? line.slice(1, -1) : line.slice(1);
+			if (SEP_ROW_RX.test(inner.replace(/\|/g, ""))) return;
+			rows.push(inner.split("|").map((c) => c.trim()));
+		});
+		if (!rows.length) return;
+
+		const headers = rows[0];
+		const dataRows = rows.slice(1);
+		const colCount = headers.length;
+		const isNumericCol = new Array(colCount).fill(false);
+		for (let col = 0; col < colCount; col++) {
+			if (!dataRows.length) break;
+			let n = 0;
+			dataRows.forEach((row) => {
+				if (col < row.length && is_numeric_cell(row[col])) n++;
+			});
+			isNumericCol[col] = n > dataRows.length * 0.5;
+		}
+
+		const $table = $('<table class="kashef-chat-table"></table>');
+		const $tr = $("<tr></tr>");
+		headers.forEach((h, i) => {
+			$tr.append($("<th>").text(h).toggleClass("kashef-chat-col-numeric", isNumericCol[i]));
+		});
+		$table.append($("<thead></thead>").append($tr));
+
+		const $tbody = $("<tbody></tbody>");
+		dataRows.forEach((row) => {
+			const $row = $("<tr></tr>");
+			for (let i = 0; i < colCount; i++) {
+				$row.append($("<td>").text(row[i] || "").toggleClass("kashef-chat-col-numeric", isNumericCol[i]));
+			}
+			$tbody.append($row);
+		});
+		$table.append($tbody);
+
+		$container.append($('<div class="kashef-chat-table-wrap"></div>').append($table));
+		render_table_toolbar($container, headers, dataRows);
+	}
+
+	function render_table_toolbar($container, headers, rows) {
+		const $toolbar = $(
+			'<div class="kashef-chat-table-toolbar">' +
+				'<button class="kashef-chat-toolbar-btn btn-export-pdf">📄 ' + __("PDF") + "</button>" +
+				'<button class="kashef-chat-toolbar-btn btn-export-excel">📊 ' + __("Excel") + "</button>" +
+				'<button class="kashef-chat-toolbar-btn btn-send-email">✉️ ' + __("Email") + "</button>" +
+			"</div>"
+		);
+		$toolbar.find(".btn-export-pdf").on("click", () => export_table_pdf(headers, rows));
+		$toolbar.find(".btn-export-excel").on("click", () => export_table_excel(headers, rows));
+		$toolbar.find(".btn-send-email").on("click", () => open_email_dialog(headers, rows));
+		$container.append($toolbar);
+	}
+
+	function export_table_pdf(headers, rows) {
+		// Built server-side (reportlab + DejaVu Sans, with proper Arabic
+		// shaping) rather than reusing Frappe core's wkhtmltopdf/Chrome-based
+		// PDF path -- neither of those generators is installed on this bench.
+		// See api/export.py for why.
+		open_url_post(
+			"/api/method/kashef_chat.api.export.export_table_pdf",
+			{ headers: JSON.stringify(headers), rows: JSON.stringify(rows) },
+			true
+		);
+	}
+
+	function export_table_excel(headers, rows) {
+		open_url_post(
+			"/api/method/kashef_chat.api.export.export_table_excel",
+			{ headers: JSON.stringify(headers), rows: JSON.stringify(rows) },
+			true
+		);
+	}
+
+	function open_email_dialog(headers, rows) {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Send table by email"),
+			fields: [
+				{
+					fieldtype: "Data",
+					fieldname: "recipient",
+					label: __("Recipient email (for system send)"),
+				},
+			],
+			primary_action_label: __("Send via system"),
+			primary_action: (values) => {
+				if (!values.recipient) {
+					frappe.show_alert({ message: __("Enter a recipient email address."), indicator: "orange" });
+					return;
+				}
+				frappe
+					.call({
+						method: "kashef_chat.api.export.send_table_email",
+						args: {
+							recipient: values.recipient,
+							subject: __("Table export from Kashef"),
+							headers: JSON.stringify(headers),
+							rows: JSON.stringify(rows),
+						},
+					})
+					.then(() => {
+						frappe.show_alert({ message: __("Email sent."), indicator: "green" });
+						dialog.hide();
+					})
+					.catch((e) => {
+						frappe.show_alert({
+							message: e && e.message ? e.message : __("Could not send email."),
+							indicator: "red",
+						});
+					});
+			},
+			// mailto: cannot carry a file attachment -- a browser security
+			// restriction, the same one the mobile app's own web build hit and
+			// documented. Workaround (same as mobile): download the PDF and open
+			// a mailto: compose so the user attaches it themselves.
+			secondary_action_label: __("Open in email app"),
+			secondary_action: () => {
+				export_table_pdf(headers, rows);
+				const subject = encodeURIComponent(__("Table export from Kashef"));
+				const body = encodeURIComponent(
+					__("The exported table has been downloaded as a PDF -- please attach it to this email before sending.")
+				);
+				window.open(`mailto:?subject=${subject}&body=${body}`, "_blank");
+				dialog.hide();
+			},
+		});
+		dialog.show();
+	}
+
+	function extract_chart(text) {
+		const tagMatch = CHART_TAG_RX.exec(text);
+		if (tagMatch) {
+			try {
+				return { start: tagMatch.index, end: tagMatch.index + tagMatch[0].length, json: JSON.parse(tagMatch[1]) };
+			} catch (e) {
+				// fall through to bare-JSON scan
+			}
+		}
+
+		const firstBrace = text.indexOf("{");
+		if (firstBrace === -1) return null;
+		// String-literal-aware brace matching: a "{" or "}" inside a quoted JSON
+		// string value (e.g. a label containing a literal brace) must NOT count
+		// toward depth, or the scan can close on the wrong "}" and leave a
+		// truncated fragment of trailing text in the display. Track in/out of a
+		// string and skip escaped characters (\", \\, etc.) accordingly.
+		let depth = 0;
+		let endIdx = null;
+		let inString = false;
+		let escaped = false;
+		for (let i = firstBrace; i < text.length; i++) {
+			const ch = text[i];
+			if (inString) {
+				if (escaped) {
+					escaped = false;
+				} else if (ch === "\\") {
+					escaped = true;
+				} else if (ch === '"') {
+					inString = false;
+				}
+				continue;
+			}
+			if (ch === '"') {
+				inString = true;
+			} else if (ch === "{") {
+				depth++;
+			} else if (ch === "}") {
+				depth--;
+				if (depth === 0) { endIdx = i + 1; break; }
+			}
+		}
+		if (endIdx === null) return null;
+
+		const candidate = text.slice(firstBrace, endIdx);
+		try {
+			const obj = JSON.parse(candidate);
+			if (["bar", "line", "pie"].includes(obj.type) && obj.labels && obj.datasets) {
+				return { start: firstBrace, end: endIdx, json: obj };
+			}
+		} catch (e) {
+			// not a chart, leave text as-is
+		}
+		return null;
+	}
+
+	function render_chart($container, data) {
+		const $wrap = $('<div class="kashef-chat-chart"></div>').appendTo($container);
+		const type = (data.type || "bar").toLowerCase();
+		const labels = (data.labels || []).map(String);
+		const datasets = (data.datasets || []).map((d) => ({
+			name: d.label || "",
+			values: d.data || [],
+		}));
+
+		let colors;
+		if (type === "pie") {
+			// A pie chart is one slice per label, but the wire format only
+			// carries a single "color" per dataset (there's one dataset). Per
+			// the mobile app's own pie renderer (which ignores that field
+			// entirely for pies and cycles a fixed palette by slice index
+			// instead), assign each slice a distinct palette color -- otherwise
+			// every slice renders in whatever single color was provided.
+			colors = labels.map((_, i) => CHART_PALETTE[i % CHART_PALETTE.length]);
+		} else {
+			colors = (data.datasets || []).map((d, i) => d.color || CHART_PALETTE[i % CHART_PALETTE.length]);
+		}
+
+		try {
+			frappe.utils.make_chart($wrap.get(0), {
+				title: data.title || "",
+				data: { labels, datasets },
+				type,
+				height: 220,
+				colors,
+			});
+		} catch (e) {
+			$wrap.text(JSON.stringify(data));
+			return;
+		}
+
+		if (type === "pie" && datasets[0]) {
+			render_pie_legend($wrap, labels, datasets[0], colors);
+		}
+
+		render_chart_toolbar($wrap, data);
+	}
+
+	function render_pie_legend($wrap, labels, dataset, colors) {
+		const values = dataset.values || [];
+		const total = values.reduce((sum, v) => sum + (Number(v) || 0), 0);
+		const $legend = $('<div class="kashef-chat-pie-legend"></div>');
+		labels.forEach((label, i) => {
+			const value = Number(values[i]) || 0;
+			const pct = total > 0 ? ((value / total) * 100).toFixed(1) : "0.0";
+			const $row = $('<div class="kashef-chat-pie-legend-row"></div>');
+			$row.append($('<span class="kashef-chat-pie-legend-swatch"></span>').css("background-color", colors[i % colors.length]));
+			$row.append($('<span class="kashef-chat-pie-legend-label"></span>').text(label));
+			$row.append(
+				$('<span class="kashef-chat-pie-legend-value"></span>').text(
+					`${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} (${pct}%)`
+				)
+			);
+			$legend.append($row);
+		});
+		$wrap.append($legend);
+	}
+
+	function render_chart_toolbar($wrap, data) {
+		const $toolbar = $(
+			'<div class="kashef-chat-chart-toolbar">' +
+				'<button class="kashef-chat-toolbar-btn btn-save-chart">📊 ' + __("Save to Dashboard") + "</button>" +
+			"</div>"
+		);
+		$toolbar.find(".btn-save-chart").on("click", (e) => {
+			const $btn = $(e.currentTarget);
+			save_chart_to_dashboard(data, $btn);
+		});
+		$wrap.append($toolbar);
+	}
+
+	function save_chart_to_dashboard(data, $btn) {
+		// chart_type="Custom" charts are rendered by looking up a registered
+		// Dashboard Chart Source (see kashef_chat/dashboard_chart_source/
+		// kashef_chat_chart/kashef_chat_chart.js + api/dashboard_chart_source.py)
+		// -- custom_options here is what that source's method reads back and
+		// returns as-is, not something the widget renders directly on its own.
+		const typeMap = { bar: "Bar", line: "Line", pie: "Pie" };
+		const chartType = typeMap[(data.type || "bar").toLowerCase()] || "Bar";
+		const chartData = JSON.stringify({
+			labels: data.labels || [],
+			datasets: (data.datasets || []).map((d) => ({ name: d.label || "", values: d.data || [] })),
+		});
+
+		$btn.prop("disabled", true).text(__("Saving…"));
+		frappe
+			.call({
+				method: "frappe.client.insert",
+				args: {
+					doc: {
+						doctype: "Dashboard Chart",
+						chart_name: data.title || __("Chart from Kashef"),
+						chart_type: "Custom",
+						source: "Kashef Chat Chart",
+						type: chartType,
+						custom_options: chartData,
+						filters_json: "[]",
+					},
+				},
+			})
+			.then(() => {
+				$btn.text("✅ " + __("Saved"));
+			})
+			.catch((e) => {
+				$btn.prop("disabled", false).text("📊 " + __("Save to Dashboard"));
+				render_error(e && e.message ? e.message : __("Could not save chart to Dashboard."));
+				scroll_to_bottom();
+			});
+	}
+
+	function render_typing_indicator() {
+		const $t = $(
+			'<div class="kashef-chat-msg kashef-chat-msg-assistant kashef-chat-typing">' +
+				"<span></span><span></span><span></span>" +
+			"</div>"
+		);
+		$thread.append($t);
+		scroll_to_bottom();
+		return $t;
+	}
+
+	function render_error(text) {
+		$thread.append($('<div class="kashef-chat-error"></div>').text(text));
+	}
+
+	function scroll_to_bottom() {
+		$thread.scrollTop($thread[0].scrollHeight);
+	}
+
+	// frappe.ready() isn't part of this Frappe version's public JS API (confirmed
+	// by grepping frappe core and every other app in this bench -- nothing else
+	// calls it either). Plain DOMContentLoaded, with an already-loaded fallback
+	// since app_include_js scripts run after the DOM has typically finished.
+	if (document.readyState === "loading") {
+		document.addEventListener("DOMContentLoaded", init);
+	} else {
+		init();
+	}
+})();

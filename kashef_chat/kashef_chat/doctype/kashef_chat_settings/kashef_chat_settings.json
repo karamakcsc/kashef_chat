@@ -1,0 +1,99 @@
+{
+ "actions": [],
+ "creation": "2026-07-28 00:00:00.000000",
+ "doctype": "DocType",
+ "document_type": "Setup",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "enable_chat",
+  "allow_user_provider_choice",
+  "column_break_1",
+  "default_provider",
+  "max_agent_iterations",
+  "system_prompt",
+  "providers_section",
+  "providers",
+  "voice_input_section",
+  "whisper_api_key"
+ ],
+ "fields": [
+  {
+   "default": "1",
+   "fieldname": "enable_chat",
+   "fieldtype": "Check",
+   "label": "Enable Chat"
+  },
+  {
+   "fieldname": "allow_user_provider_choice",
+   "fieldtype": "Check",
+   "label": "Allow User Provider Choice",
+   "description": "Let users pick a provider for their session instead of always using the default."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Must match the Provider Name of a row in the Providers table below.",
+   "fieldname": "default_provider",
+   "fieldtype": "Data",
+   "label": "Default Provider"
+  },
+  {
+   "default": "20",
+   "fieldname": "max_agent_iterations",
+   "fieldtype": "Int",
+   "label": "Max Agent Iterations"
+  },
+  {
+   "fieldname": "system_prompt",
+   "fieldtype": "Text Editor",
+   "label": "System Prompt"
+  },
+  {
+   "fieldname": "providers_section",
+   "fieldtype": "Section Break",
+   "label": "Providers"
+  },
+  {
+   "fieldname": "providers",
+   "fieldtype": "Table",
+   "label": "Providers",
+   "options": "Kashef Chat Provider"
+  },
+  {
+   "fieldname": "voice_input_section",
+   "fieldtype": "Section Break",
+   "label": "Voice input"
+  },
+  {
+   "description": "Used only for voice-input transcription (OpenAI Whisper), independent of the chat providers above -- the mic feature always calls OpenAI's transcription API with this key regardless of which provider is handling the conversation itself.",
+   "fieldname": "whisper_api_key",
+   "fieldtype": "Password",
+   "label": "OpenAI API Key (Whisper - voice)"
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-07-28 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kashef Chat",
+ "name": "Kashef Chat Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -1,0 +1,253 @@
+import json
+
+import frappe
+from frappe import _
+
+from kashef_chat.api import agent as agent_loop
+from kashef_chat.history import notes_store
+
+SYSTEM_CONTEXT_PLACEHOLDER = "{{SYSTEM_CONTEXT}}"
+CANCEL_CACHE_PREFIX = "kashef_chat:cancel:"
+CANCEL_FLAG_TTL_SEC = 180
+
+
+@frappe.whitelist()
+def get_settings():
+	"""Safe subset of settings the frontend needs to decide what to render. No API keys."""
+	settings = frappe.get_single("Kashef Chat Settings")
+	return {
+		"enable_chat": bool(settings.enable_chat),
+		"allow_user_provider_choice": bool(settings.allow_user_provider_choice),
+		"providers": (
+			[row.provider_name for row in settings.providers if row.is_enabled]
+			if settings.allow_user_provider_choice
+			else []
+		),
+	}
+
+
+@frappe.whitelist()
+def list_sessions():
+	return notes_store.list_sessions(frappe.session.user)
+
+
+@frappe.whitelist()
+def get_session(session_name):
+	return notes_store.get_session(session_name, frappe.session.user)
+
+
+@frappe.whitelist()
+def delete_session(session_name):
+	notes_store.delete_session(session_name, frappe.session.user)
+
+
+def _cancel_cache_key(user, request_id):
+	return f"{CANCEL_CACHE_PREFIX}{user}:{request_id}"
+
+
+@frappe.whitelist()
+def cancel_generation(request_id):
+	"""Called by the Stop button. Setting this flag doesn't interrupt the
+	in-flight LLM/tool call already running inside the matching
+	`send_message` call (that request's own connection abort handles the
+	client side instantly) -- it's checked by agent.run() between turns/tool
+	calls so the loop doesn't keep going once it notices."""
+	if not request_id:
+		return
+	frappe.cache.set_value(_cancel_cache_key(frappe.session.user, request_id), 1, expires_in_sec=CANCEL_FLAG_TTL_SEC)
+
+
+@frappe.whitelist()
+def send_message(session_name=None, message="", attachments=None, provider=None, request_id=None):
+	message = (message or "").strip()
+	attachments = _parse_attachments(attachments)
+	if not message and not attachments:
+		frappe.throw(_("Message cannot be empty"))
+
+	settings = _enabled_settings()
+
+	prior_wire_messages = []
+	if session_name:
+		prior_wire_messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
+
+	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
+
+	llm_message = _build_llm_user_message(message, attachments)
+	llm_history = _wire_to_llm_history(prior_wire_messages) + [llm_message]
+
+	wire_attachments = [
+		notes_store.attachment_to_wire(a["name"], a["mime"], a["url"], a.get("is_private"))
+		for a in attachments
+		if a.get("url")
+	]
+	user_wire_message = notes_store.message_to_wire(
+		"user", message, frappe.utils.now_datetime().isoformat(), attachments=wire_attachments or None
+	)
+
+	return _run_agent_turn(settings, provider_row, prior_wire_messages, user_wire_message, llm_history, session_name, request_id)
+
+
+@frappe.whitelist()
+def edit_and_resend(session_name, message_index, edited_text, provider=None, request_id=None):
+	"""Edit-and-resend, ported from the mobile app's `_editAndResend`: the
+	edited message and everything after it (both what's shown and what's fed
+	to the LLM) is discarded, then the edited text is sent as a fresh turn
+	from that point -- same net effect as mobile's remove-then-reappend
+	(there, the edited message's own slot is included in what's removed, so
+	the result is a clean replacement, not a duplicate)."""
+	edited_text = (edited_text or "").strip()
+	if not edited_text:
+		frappe.throw(_("Message cannot be empty"))
+
+	message_index = frappe.utils.cint(message_index)
+	messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
+	if message_index < 0 or message_index >= len(messages) or messages[message_index]["r"] != "user":
+		frappe.throw(_("Cannot edit this message"))
+
+	settings = _enabled_settings()
+	prior_wire_messages = messages[:message_index]
+	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
+
+	llm_message = _build_llm_user_message(edited_text, [])
+	llm_history = _wire_to_llm_history(prior_wire_messages) + [llm_message]
+	user_wire_message = notes_store.message_to_wire("user", edited_text, frappe.utils.now_datetime().isoformat())
+
+	return _run_agent_turn(settings, provider_row, prior_wire_messages, user_wire_message, llm_history, session_name, request_id)
+
+
+@frappe.whitelist()
+def regenerate(session_name, message_index, provider=None, request_id=None):
+	"""Regenerate an assistant reply. Unlike the mobile app's own
+	`_regenerate` (which truncates starting AT the assistant reply, leaving
+	the preceding user message in place, then re-sends that same text as a
+	brand-new turn -- ending up with that user message duplicated in the
+	transcript), this keeps exactly one copy: the preceding user message
+	survives untouched and only the assistant reply is replaced. This
+	matches what was explicitly asked for this app ("keep everything before
+	it") rather than the mobile app's literal mechanics."""
+	message_index = frappe.utils.cint(message_index)
+	messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
+	if message_index < 0 or message_index >= len(messages) or messages[message_index]["r"] != "assistant":
+		frappe.throw(_("Cannot regenerate this message"))
+	if not any(m["r"] == "user" for m in messages[:message_index]):
+		frappe.throw(_("No previous message to regenerate from"))
+
+	settings = _enabled_settings()
+	prior_wire_messages = messages[:message_index]
+	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
+	llm_history = _wire_to_llm_history(prior_wire_messages)
+
+	return _run_agent_turn(settings, provider_row, prior_wire_messages, None, llm_history, session_name, request_id)
+
+
+def _enabled_settings():
+	settings = frappe.get_single("Kashef Chat Settings")
+	if not settings.enable_chat:
+		frappe.throw(_("Chat is currently disabled"))
+	return settings
+
+
+def _run_agent_turn(settings, provider_row, prior_wire_messages, new_user_message_wire, llm_history, session_name, request_id):
+	"""Shared tail end of send_message/edit_and_resend/regenerate: runs the
+	agent loop (with the same Stop-generating cancellation support as a
+	normal send), then persists prior_wire_messages + new_user_message_wire
+	(if any) + the new assistant reply, or just prior_wire_messages +
+	new_user_message_wire if cancelled before a reply came back."""
+	system_prompt = _render_system_prompt(settings.system_prompt or "")
+
+	cancel_key = _cancel_cache_key(frappe.session.user, request_id) if request_id else None
+	if cancel_key:
+		frappe.cache.delete_value(cancel_key)
+	is_cancelled = (lambda: bool(frappe.cache.get_value(cancel_key))) if cancel_key else None
+
+	try:
+		reply = agent_loop.run(settings, provider_row, llm_history, system_prompt, is_cancelled=is_cancelled)
+	except Exception:
+		frappe.log_error(title="Kashef Chat: provider error", message=frappe.get_traceback())
+		frappe.throw(_("The assistant provider returned an error. Please check the configured API key and try again."))
+	finally:
+		if cancel_key:
+			frappe.cache.delete_value(cancel_key)
+
+	base_messages = prior_wire_messages + ([new_user_message_wire] if new_user_message_wire else [])
+	first_user_text = next((m["t"] for m in base_messages if m["r"] == "user"), "")
+
+	if reply.get("cancelled"):
+		# Matches the mobile app's own behavior exactly: stopping before a
+		# turn completes means no assistant bubble at all, not an error and
+		# not a partial one -- only the user's own message (if any) gets persisted.
+		session_name = notes_store.create_or_update(session_name, base_messages, first_user_message=first_user_text)
+		return {"session_name": session_name, "cancelled": True, "reply": None}
+
+	updated_messages = base_messages + [
+		notes_store.message_to_wire("assistant", reply["content"], frappe.utils.now_datetime().isoformat())
+	]
+	session_name = notes_store.create_or_update(session_name, updated_messages, first_user_message=first_user_text)
+
+	return {
+		"session_name": session_name,
+		"cancelled": False,
+		"reply": {
+			"role": "assistant",
+			"content": reply["content"],
+			# Current-turn only, for the UI's "Ran X on Y" pill -- never persisted to the Note.
+			"tool_calls": reply.get("tool_calls") or [],
+		},
+	}
+
+
+def _parse_attachments(attachments):
+	if not attachments:
+		return []
+	if isinstance(attachments, str):
+		attachments = json.loads(attachments)
+	return attachments
+
+
+def _build_llm_user_message(message, attachments):
+	context_lines = []
+	for a in attachments:
+		if a.get("url"):
+			context_lines.append(
+				f'📎 File "{a["name"]}" is saved on ERPNext server. file_url: "{a["url"]}"\n'
+				f'   MIME: {a["mime"]}\n'
+			)
+		elif a.get("base64"):
+			context_lines.append(
+				f'📎 Image "{a["name"]}" is embedded below as base64 (could NOT be saved to ERPNext).\n'
+				f'   MIME: {a["mime"]}\n'
+			)
+		else:
+			context_lines.append(f'📎 File "{a["name"]}" could not be uploaded to ERPNext.\n')
+
+	text = message
+	if context_lines:
+		text = "".join(context_lines) + "--- USER MESSAGE ---\n" + message
+
+	images = [{"mime": a["mime"], "data": a["base64"]} for a in attachments if a.get("base64")]
+	llm_message = {"role": "user", "content": text}
+	if images:
+		llm_message["images"] = images
+	return llm_message
+
+
+def _wire_to_llm_history(wire_messages):
+	return [{"role": m["r"], "content": m.get("t") or ""} for m in wire_messages]
+
+
+def _render_system_prompt(template):
+	company = frappe.defaults.get_global_default("company") or "(not specified)"
+	timezone = frappe.db.get_single_value("System Settings", "time_zone") or "(not specified)"
+	country = frappe.db.get_single_value("System Settings", "country") or "(not specified)"
+
+	context = (
+		"══════════ System Context (fixed — never ask user for these) ══════════\n"
+		f"• Company  : {company}\n"
+		f"• Timezone : {timezone}\n"
+		f"• Country  : {country}\n"
+		"Use these automatically in every query, report, and operation."
+	)
+
+	if SYSTEM_CONTEXT_PLACEHOLDER in template:
+		return template.replace(SYSTEM_CONTEXT_PLACEHOLDER, context)
+	return f"{template}\n\n{context}" if template else context

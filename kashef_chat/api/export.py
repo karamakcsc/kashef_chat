@@ -1,0 +1,156 @@
+"""
+Table export/email actions for the Desk table renderer -- feature parity
+with the mobile app's message_renderer.dart export toolbar, adapted to use
+Frappe's own capabilities server-side rather than porting the mobile app's
+client-side PDF/Excel generation packages.
+
+PDF generation deliberately does NOT use Frappe core's own
+`frappe.utils.pdf.get_pdf` (wkhtmltopdf-based) or the Chrome PDF generator --
+neither wkhtmltopdf nor a Chrome/Chromium binary is installed on this bench,
+and installing either needs system-package access this session doesn't have.
+Instead this uses `reportlab` (pure Python, no system binary) with the
+DejaVu Sans font (/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf), which --
+confirmed via its cmap table, not assumed -- actually covers the Arabic
+Unicode block. Since reportlab does no text shaping itself, Arabic runs are
+pre-shaped and bidi-reordered with `arabic_reshaper`/`python-bidi` before
+being handed to the table.
+
+This font is an OS-level package (`fonts-dejavu-core` on Debian/Ubuntu), not
+a pip dependency -- declared in pyproject.toml's `[deploy.dependencies.apt]`
+(Frappe Cloud installs it automatically from there) and documented in
+README.md as a manual `apt install` step for self-hosted benches. Without
+it, `_build_table_pdf` below still works (falls back to reportlab's built-in
+Helvetica) but Arabic table content silently renders as blank/garbled boxes
+-- Helvetica has no Arabic glyphs at all. This fallback exists only as a
+last resort, not as the expected normal path.
+
+Excel export uses Frappe's own `frappe.utils.xlsxutils` -- xlsx cells are
+plain Unicode strings, so Arabic/RTL text needs no special handling there.
+
+"Send via system" email uses `frappe.sendmail` (Frappe's own email-sending
+API) with the same PDF attached. The mobile app's own web build cannot do a
+true attached send at all for its "send by email" button -- a `mailto:`
+link has no attachment support in any browser (a real, documented
+limitation in the reference app, not something specific to this port). The
+"open in email app" option here reproduces that same mailto:+download
+workaround; "send via system" is the genuine improvement a server-backed
+Desk app can offer over it.
+"""
+
+import json
+import os
+import re
+from io import BytesIO
+
+import arabic_reshaper
+import frappe
+from bidi.algorithm import get_display
+from frappe import _
+from frappe.utils.xlsxutils import build_xlsx_response
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+
+DEJAVU_REGULAR = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+DEJAVU_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+ARABIC_RX = re.compile("[" + chr(0x0590) + "-" + chr(0x08FF) + "]")
+
+_fonts_registered = False
+
+
+def _parse(value):
+	return json.loads(value) if isinstance(value, str) else value
+
+
+def _safe_filename(name):
+	return frappe.utils.strip(name or "table").replace("/", "-").replace(" ", "_") or "table"
+
+
+def _register_pdf_fonts():
+	global _fonts_registered
+	if _fonts_registered:
+		return
+	if os.path.exists(DEJAVU_REGULAR):
+		pdfmetrics.registerFont(TTFont("DejaVuSans", DEJAVU_REGULAR))
+	if os.path.exists(DEJAVU_BOLD):
+		pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", DEJAVU_BOLD))
+	_fonts_registered = True
+
+
+def _shape(value):
+	"""reportlab draws glyphs left-to-right in string order with no shaping of
+	its own, so Arabic runs must be pre-shaped (joined letterforms) and
+	bidi-reordered (visual RTL order) before reaching the table -- otherwise
+	Arabic text renders as disconnected, wrong-order characters."""
+	text = "" if value is None else str(value)
+	if ARABIC_RX.search(text):
+		return get_display(arabic_reshaper.reshape(text))
+	return text
+
+
+def _build_table_pdf(headers, rows, title=None):
+	_register_pdf_fonts()
+	base_font = "DejaVuSans" if os.path.exists(DEJAVU_REGULAR) else "Helvetica"
+	bold_font = "DejaVuSans-Bold" if os.path.exists(DEJAVU_BOLD) else "Helvetica-Bold"
+
+	buffer = BytesIO()
+	doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), title=title or "Table export")
+	elements = []
+
+	if title:
+		title_style = getSampleStyleSheet()["Heading3"]
+		title_style.fontName = bold_font
+		elements.append(Paragraph(_shape(title), title_style))
+
+	data = [[_shape(h) for h in headers]] + [[_shape(c) for c in row] for row in rows]
+	table = Table(data, repeatRows=1)
+	table.setStyle(
+		TableStyle(
+			[
+				("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f4f5f6")),
+				("FONTNAME", (0, 0), (-1, 0), bold_font),
+				("FONTNAME", (0, 1), (-1, -1), base_font),
+				("FONTSIZE", (0, 0), (-1, -1), 8),
+				("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cccccc")),
+				("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+			]
+		)
+	)
+	elements.append(table)
+	doc.build(elements)
+	return buffer.getvalue()
+
+
+@frappe.whitelist()
+def export_table_pdf(headers, rows, title=None):
+	headers = _parse(headers)
+	rows = _parse(rows)
+	pdf = _build_table_pdf(headers, rows, title)
+	frappe.local.response.filename = f"{_safe_filename(title)}.pdf"
+	frappe.local.response.filecontent = pdf
+	frappe.local.response.type = "pdf"
+
+
+@frappe.whitelist()
+def export_table_excel(headers, rows, filename=None):
+	headers = _parse(headers)
+	rows = _parse(rows)
+	data = [headers] + rows
+	build_xlsx_response(data, _safe_filename(filename))
+
+
+@frappe.whitelist()
+def send_table_email(recipient, subject, headers, rows, title=None):
+	headers = _parse(headers)
+	rows = _parse(rows)
+	pdf = _build_table_pdf(headers, rows, title)
+
+	frappe.sendmail(
+		recipients=[recipient],
+		subject=subject or _("Table export from Kashef"),
+		message=f"<p>{_('Please find the attached table.')}</p>",
+		attachments=[{"fname": f"{_safe_filename(title)}.pdf", "fcontent": pdf}],
+	)

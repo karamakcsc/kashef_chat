@@ -9,6 +9,15 @@ readme = "README.md"
 dynamic = ["version"]
 dependencies = [
     # "frappe~=16.0.0" # Installed and managed by bench.
+    "anthropic>=0.40.0",
+    "openai>=1.50.0",
+    # PDF table export -- pure Python, no wkhtmltopdf/Chrome system binary
+    # needed (this bench has neither installed, so we don't reuse Frappe
+    # core's own HTML-to-PDF path for this feature).
+    "reportlab>=4.0.0",
+    # Arabic text shaping/bidi-reordering for the PDF export above.
+    "arabic-reshaper>=3.0.0",
+    "python-bidi>=0.4.2",
 ]
 
 [build-system]
@@ -21,7 +30,16 @@ build-backend = "flit_core.buildapi"
 
 # These apt dependencies will be installed from Ubuntu repositories when you host your app on Frappe Cloud
 [deploy.dependencies.apt]
-packages = []
+# fonts-dejavu-core provides /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+# (+ Bold), used by kashef_chat/api/export.py for PDF table export -- its
+# cmap table covers the Arabic Unicode block, which reportlab's own built-in
+# fonts (Helvetica etc.) do not. Without this package, Arabic PDF exports
+# silently fall back to Helvetica and render as blank/garbled boxes instead
+# of failing loudly, so this MUST be present on any server this app runs on,
+# not just declared here for Frappe Cloud -- see api/export.py's own
+# docstring and README.md's install notes for the equivalent manual step
+# on a self-hosted bench (`apt install fonts-dejavu-core`).
+packages = ["fonts-dejavu-core"]
 
 [tool.ruff]
 line-length = 110

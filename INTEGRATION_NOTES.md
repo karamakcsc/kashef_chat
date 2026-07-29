@@ -1,0 +1,763 @@
+# Integration notes
+
+`kashef_chat` is the Frappe Desk twin of the existing `kashef` Flutter app
+(github.com/karamakcsc/kashef), sharing the same conversation storage, system
+prompt, and Frappe Assistant Core (FAC) tool-calling mechanics so the
+assistant behaves identically from both clients. This file documents the two
+integration decisions that matter most for keeping that parity, plus what's
+intentionally not (yet) implemented.
+
+## 1. Frappe Assistant Core (FAC): in-process, not MCP-over-HTTP
+
+Investigated `apps/frappe_assistant_core` (version 2.5.0, already installed
+on this site) before writing `kashef_chat/integrations/fac_bridge.py`.
+
+FAC's documented, external-facing integration path — and the one the mobile
+app actually uses — is
+`POST /api/method/frappe_assistant_core.api.fac_endpoint.handle_mcp`, a JSON-RPC
+2.0 MCP endpoint (`initialize` / `tools/list` / `tools/call`) with OAuth,
+meant for clients that don't share Frappe's session (external MCP clients,
+or a mobile app talking over the network).
+
+That endpoint's own handler
+(`frappe_assistant_core/api/fac_endpoint.py::_build_tool_registry`) is a thin
+wrapper around:
+
+```python
+from frappe_assistant_core.core.tool_registry import get_tool_registry
+registry = get_tool_registry()
+```
+
+`frappe_assistant_core/core/tool_registry.py` defines `ToolRegistry`, a
+module-level singleton, with two methods `fac_bridge.py` calls directly:
+
+- `registry.get_available_tools(user=None)` — defaults to
+  `frappe.session.user`. Returns tools already in MCP/JSON-Schema shape
+  (`name`, `description`, `inputSchema`, ...), already filtered by (1) plugin
+  enable/disable state, (2) FAC's own per-tool `FAC Tool Configuration`
+  enable flag, (3) FAC's tool-level role-access rules, (4) the tool's own
+  Frappe permission check. No filtering needs to be duplicated here.
+- `registry.execute_tool(tool_name, arguments)` — reads `frappe.session.user`
+  internally, re-checks the same permission layers, then runs
+  `tool._safe_execute(arguments)` (FAC's own audit logging + timing +
+  normalized error handling), raising `PermissionError` /
+  `frappe.ValidationError` / plain `Exception` on failure.
+
+**Decision: call this directly in-process, no loopback HTTP, no OAuth.**
+Both apps run in the same Python process on the same site; the registry
+already reads the current request's `frappe.session.user`, so permissions
+are enforced exactly as for any other FAC caller. Looping back through
+`fac_endpoint.py` over HTTP would add a redundant auth layer (minting/passing
+an OAuth token to talk to an endpoint in the same process) for no additional
+safety.
+
+**Access gating**: FAC's own endpoint
+(`fac_endpoint.py::_check_assistant_enabled`) additionally requires the
+`User.assistant_enabled` Custom Field before serving a user, on top of role
+membership (`Assistant User`/`Assistant Admin`, checked via
+`frappe_assistant_core.utils.permissions.check_assistant_permission`).
+`fac_bridge._user_has_fac_access()` reproduces both checks, so a user without
+FAC access simply gets `fetch_tools() == []` and the agent loop calls the LLM
+with no tools — the same code path as plain chat, no special-casing needed.
+
+## 2. Shared conversation storage: the mobile app's exact `Note` format
+
+Read the actual Dart source in a clone of the reference repo (not just a
+paraphrase) — `lib/ai_assistant_page.dart` (`_autoSave`) and
+`lib/chat_history_page.dart` (`_parseContent`) — before writing
+`kashef_chat/history/notes_store.py`, since exact key names/markers/
+truncation determine whether the two clients can actually read each other's
+conversations.
+
+Format, ported byte-for-byte:
+- Title: `"AI Chat — "` (em dash U+2014) + first 60 chars of the first user
+  message + `"…"` (U+2026, single char) if truncated.
+- Content: `<!-- AICHAT_V1 -->\n{JSON}\n<!-- /AICHAT_V1 -->`, JSON =
+  `{"v": 2, "messages": [{"r", "t", "ts", "at" (optional)}]}`. Attachment
+  sub-keys: `{"n", "m", "u", "p"}` (`p` is `1`/`0` int, not bool).
+- First turn creates the Note (`public: 0`); every later turn updates
+  `content` only — title never changes.
+- **Only `"r": "user"` and `"r": "assistant"` entries are ever persisted.**
+  Traced through the mobile app's `_runClaudeLoop`/`_runChatGPTLoop`: tool
+  calls and intermediate "let me check that" assistant turns live only in
+  ephemeral in-memory API-format lists (`currentMessages`/`_claudeHistory`/
+  `_openAiHistory`) that are never added to `_messages` and thus never
+  reach the Note. `kashef_chat.api.agent.run()` mirrors this exactly — it
+  returns only the single final assistant reply for persistence;
+  `chat.py::send_message` writes just that reply plus the user's message to
+  the Note, nothing from the tool loop in between.
+  `agent.run()` *also* returns a `tool_calls` list (name/input/output) for
+  the current turn only, so the Desk UI can show a "Ran X on Y" pill (a
+  polish-pass requirement) — that list is returned to the client but never
+  passed to `notes_store`, so the mobile app never sees it and the shared
+  format stays byte-for-byte identical. Verified with a stub provider: the
+  API response carries `tool_calls`, the Note's persisted JSON does not.
+
+**Verified against real production data**, not just synthetic tests: this
+site already has ~116 existing `"AI Chat — %"` Notes written by real mobile
+app users. Loaded one directly through `notes_store.get_session()` — a real
+Arabic conversation (confirm-before-create-Supplier flow, 11 messages) parsed
+correctly end to end. This is the actual proof the shared-storage decision
+works, on real data, not a hypothetical.
+
+## Tool loop mechanics ported from the mobile app
+
+From `_runClaudeLoop`/`_runChatGPTLoop`/`_executeTool`:
+- Tool output truncated at **12000 characters**, with literal suffix
+  `"\n\n[... Result truncated — {original_len} chars → 12000 chars shown]"`.
+- Tool errors prefixed with literal `"Tool error: "`.
+- `max_agent_iterations` default **20** (not 8, as in an earlier draft of
+  this app).
+- Stall nudge: an empty final message right after tool use gets one
+  injected user-role nudge (verbatim text ported from the reference app),
+  as long as an iteration remains.
+- **Deliberate deviation**: the mobile app silently falls back to a generic
+  "no reply" string if the cap is hit with no final answer. Per this app's
+  spec, `agent.py` instead returns an explicit
+  "I need more steps than allowed to finish this..." message — decided
+  during this port, not an oversight, and verified via a stubbed provider
+  that always requests tools (loop stopped at exactly `max_agent_iterations`
+  calls, explicit message returned).
+
+## System prompt
+
+`default_system_prompt.py` ports `_buildSystemPrompt()` from
+`lib/ai_assistant_page.dart` substantively unchanged (identity, Rules
+0/0.2/0.5/1/2/3/4/5, golden rule, FAC routing engine, HR module section,
+run_python_code rules, chart/table formatting). Adaptations made for a
+Desk-web client: dropped the voice-message language-hint line (no voice
+input yet), reworded "camera photo" barcode framing to "uploaded image",
+and replaced the mobile's `$company`/`$timezone`/`$country` string
+interpolation with a `{{SYSTEM_CONTEXT}}` token that
+`chat.py::_render_system_prompt` substitutes with live values
+(`frappe.defaults.get_global_default("company")`,
+`System Settings.time_zone`/`country`) on every request, so the rest of the
+prompt stays static admin-editable text (`Kashef Chat Settings.system_prompt`,
+seeded once via an idempotent `after_migrate` hook that only fills the field
+if still empty — never overwrites an admin's edits).
+
+**Known Phase-1 gap, flagged rather than hidden**: the ported prompt's File
+Export / Send Email sections tell the model to look for FAC tools named
+`export_report`/`send_email`/etc. and fall back to a plain-text explanation
+if none exist (which, on this FAC install, is the case — see the 24-tool
+list in `fac_bridge`). Since then, real PDF/Excel/email export and
+"save chart to Dashboard" actions were added as UI buttons (below) — the
+system prompt's own text still doesn't reference these directly since they
+are point-and-click Desk actions, not FAC tools the model invokes.
+
+## Chart bug fix + table export / save-to-dashboard actions
+
+Diagnosed against real production data before changing anything: found the
+actual conversation (`Note` name `i3mf1l4an4`) behind a reported "pie chart
+only shows 2 slices, same color, stray text fragment" bug. The model's raw
+reply contained bare (untagged) JSON — `{"type":"pie","labels":["يناير","يوليو"],...}`
+— with genuinely only 2 months of data (confirmed by the model's own total
+line: 9 invoices, ~8 in January + 1 in July). **The 2-slice count was
+correct, not a bug** — there was no third month to render. The real bug was
+color: the wire format carries one `color` per *dataset*, but a pie chart is
+one slice per *label*, so every slice got the same single color. Fixed by
+assigning each pie slice a color from a fixed palette by index — the exact
+same palette as the mobile app's `message_renderer.dart` `_palette` (which
+also ignores the per-dataset color for pies and cycles this same 6-color
+list), so cross-app chart colors stay visually consistent. Also added a
+value/percentage legend under pie charts so a tiny sliver's value is always
+readable regardless of how small its wedge renders.
+
+Could not reproduce the reported stray "مشة" text fragment against this or
+~60 other recent conversations — the tag-stripping/bare-JSON-extraction
+logic parsed this real payload cleanly (verified with a Node test against
+the exact stored bytes). Hardened the extraction anyway against the general
+bug class this would need (a naive brace-counter can mismatch on a JSON
+string value that itself contains a literal `{`/`}`/escaped `"`) by making
+it string-literal-aware. If the fragment recurs, it needs the exact
+message/session to diagnose further — it may be a chart-title CSS truncation
+artifact rather than a text-parsing one.
+
+**Table export / email**: PDF export does *not* reuse Frappe core's own
+`frappe.utils.pdf.get_pdf` (wkhtmltopdf) or Chrome PDF generator — neither
+binary is installed on this bench, and installing one needs system-package
+access unavailable in this session. Used `reportlab` instead (pure Python,
+already pip-installable without sudo) with the DejaVu Sans font already
+present on the system at `/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf` —
+confirmed via its cmap table (not assumed) that it actually covers the
+Arabic Unicode block, so Arabic table content renders correctly rather than
+as tofu/missing glyphs. Since reportlab does no text shaping itself, Arabic
+runs are pre-shaped and bidi-reordered with `arabic-reshaper`/`python-bidi`
+(also pure Python) before reaching the table. Excel export uses Frappe's own
+`frappe.utils.xlsxutils` — no shaping needed there, xlsx cells are plain
+Unicode. "Send via system" email uses `frappe.sendmail` (Frappe's own
+email-sending API, per the request) with the same PDF attached.
+
+The "open in email app" button is a `mailto:` link with an auto-triggered
+PDF download for the user to attach manually — not a implementation gap,
+this mirrors a limitation the mobile app's own web build hit and documented
+in its source: a `mailto:` link cannot carry a file attachment in any
+browser. "Send via system" is the genuine improvement a server-backed Desk
+app can offer over that.
+
+**Save chart to Dashboard**: mirrors the mobile app's own button exactly —
+a direct `Dashboard Chart` document insert (`chart_type: "Custom"`,
+`custom_options` holding `{data: {labels, datasets}, type}`), not a FAC tool
+call (mobile's button bypasses FAC entirely for this, confirmed by reading
+its handler). One deliberate improvement over the mobile mapping: Frappe's
+`Dashboard Chart.type` field genuinely supports `"Pie"` as a native option
+(confirmed via the doctype's own field metadata), so pie charts map to
+`"Pie"` directly instead of mobile's `line/pie/anything-else → "Bar"`
+fallback, which looks like a mobile-side simplification rather than a real
+Frappe constraint.
+
+## Security: never exceeds the acting user's own permissions
+
+This was treated as a hard requirement, verified concretely rather than
+just argued for:
+
+- **Code audit**: `ignore_permissions=True` appears in exactly four places
+  in the app — one in the `after_migrate` seeding hook (system-level, no
+  user request involved), and three in `notes_store.py` (`create_or_update`
+  on update, `create_or_update` on insert, `delete_session`). Checked the
+  stock `Note` doctype's own permission rows: the `Desk User` role (which
+  every logged-in Desk user has) already has `create`/`write`/`delete` with
+  `if_owner: 1` — meaning any Desk user can already create/edit/delete their
+  own Notes through the ordinary Desk UI. The `ignore_permissions` calls,
+  preceded in every case by this app's own ownership check
+  (`_get_owned_note`), don't grant anything beyond what the user could
+  already do directly. No `ignore_permissions`, service account, or
+  elevated context exists anywhere in the FAC tool-execution path
+  (`fac_bridge.py`, `agent.py`) — tool calls run purely under whatever
+  `get_tool_registry()` reads from `frappe.session.user`.
+- **Real permission-boundary test**: created a temporary test user with only
+  the `HR User` role (no `Purchase Manager`/`Purchase User`/`Stock User`,
+  confirmed via `frappe.has_permission("Purchase Order", ...)` returning
+  `False` for both read and create), then:
+  - Called `fac_bridge.execute_tool("list_documents", {"doctype": "Purchase Order", ...})`
+    directly as that user → denied with FAC's own
+    `"Insufficient read permissions for Purchase Order"` error, same as
+    Desk would show.
+  - Ran the *full* `agent.run()` loop (stubbed LLM, since no real API key
+    is configured) as a second test user with `Assistant User` role +
+    `assistant_enabled` (i.e., one who *can* use the assistant) asking
+    "How many open purchase orders do I have?" — the stub requested
+    `list_documents` on Purchase Order, FAC denied it, the denial text
+    correctly reached the "model"'s next turn (confirmed by inspecting the
+    tool-result message fed back), and the final reply honestly reflected
+    the limitation instead of fabricating an answer or silently retrying
+    with elevated access.
+  - Test user deleted afterward.
+
+**FAC's `run_python_code` and `run_database_query` tools are currently
+enabled** on this site (`FAC Tool Configuration`, category `privileged`,
+`enabled: 1` for both, confirmed via direct query). These execute
+arbitrary Python/SQL and can read/write data beyond what a user's role
+would normally permit through any of FAC's other (permission-checked)
+tools. Per the security requirement, `kashef_chat` does not build any
+workaround for this — the fix belongs in FAC's own `Assistant Core
+Settings` / `FAC Tool Configuration`, not in this app, since disabling them
+there affects every FAC consumer (including the mobile app) consistently.
+**Flagging this to whoever administers the site**: disable both unless a
+deliberate decision has been made to allow power-user database access for
+specific admins.
+
+## UI theming
+
+The polish-pass CSS pulls colors from this Frappe version's actual custom
+properties (`apps/frappe/frappe/public/scss/common/css_variables.scss`),
+not assumed/hardcoded ones. Notably, `--primary` on this site resolves to
+`#171717` (near-black) via the installed `frappe_desk_theme` app/this
+version's own design system — not the classic Frappe blue `#2490ef` an
+earlier draft of this app assumed. Using the real variable means the chat
+accent automatically matches this site's actual branding (and dark theme,
+via Frappe's `[data-theme="dark"]` attribute selector) instead of clashing
+with it.
+
+## One correction to the original spec
+
+Asked to render `<chart>` blocks with "Chart.js, already used elsewhere in
+Frappe Desk contexts." This bench doesn't have Chart.js — the library
+actually already used in Frappe Desk (e.g. the `masar_haus` app's dashboard
+JS) is **frappe-charts**, via the global `frappe.utils.make_chart()`. Used
+that instead of adding a new JS dependency; it satisfies the same intent
+("reuse what Desk already uses") more accurately.
+
+## Message-action controls (edit-and-resend, regenerate, copy, speak, feedback)
+
+Ported from the mobile app's bubble action row and `_editAndResend`/
+`_regenerate` (`lib/ai_assistant_page.dart`), adapted to this app's
+server-side, persisted-Note architecture (mobile keeps `_messages` as an
+in-memory list it can `removeRange()`/`add()` directly; here the
+equivalent operation has to truncate and rewrite the Note's `messages`
+array server-side, then run a fresh agent turn).
+
+**Backend** (`api/chat.py`): `edit_and_resend(session_name, message_index,
+edited_text, provider=None, request_id=None)` and
+`regenerate(session_name, message_index, provider=None, request_id=None)`,
+both built on a shared `_run_agent_turn()` helper factored out of
+`send_message`'s tail end (resolve provider → run `agent_loop.run()` with
+the same Stop-generating cancellation flag mechanism as a normal send →
+persist → return). `message_index` is the 0-based position in the
+session's own `messages` array (same order the frontend renders in), not a
+separate ID space.
+
+**One deliberate divergence from the mobile app's own regenerate
+mechanics**, confirmed by reading `_regenerate` directly: mobile truncates
+starting *at* the assistant reply being regenerated (`removeRange
+(assistantIndex, length)`), which leaves the preceding user message in
+place, then calls the same `_sendMessage(null, capturedText)` used for a
+normal send -- which unconditionally *appends* a new user message. Net
+effect in the reference app: the preceding user message ends up duplicated
+in the transcript (original + a fresh copy with identical text). The
+user's own instructions for this app's regenerate said to "keep everything
+before it" (implying one copy, not two), which is a cleaner and clearly
+intended behavior, not a mobile quirk to replicate. So here, `regenerate`
+truncates to *before* the assistant reply's index (the preceding user
+message survives untouched) and reuses it as-is for the new turn --
+no duplicate user message is ever created. `edit_and_resend` has no such
+discrepancy: mobile's own `removeRange(userIndex, length)` already includes
+the edited message's own slot in what gets removed, so its remove-then-
+reappend is already a clean replacement, matching exactly what's built
+here.
+
+**Frontend** (`kashef_chat.bundle.js`): every persisted message and its
+tool-pills group gets tagged with `data-msg-index` matching its position
+in the server's `messages` array (`state.message_count` tracks the next
+free index, incremented as messages render). `truncate_thread_from(index)`
+removes every thread child tagged `>= index` in one pass -- this is what
+lets an edit or regenerate discard the right DOM elements (including a
+regenerated reply's own tool-pills, which sit *before* it in the DOM, by
+tagging the pills group with the same index as the reply that follows it,
+not the turn that produced them) without a full session reload. `send`,
+`edit_and_resend`, and `regenerate` all go through one shared
+`perform_agent_call()` that owns `state.sending`/the Stop button/the
+typing indicator/the abortable `jqXHR` -- so Stop-generating works
+identically no matter which of the three kicked off the in-flight request.
+
+Pencil/edit icon on user bubbles is hover-visible (CSS opacity transition),
+not always-on like the mobile app's touch UI -- an explicit, requested
+adaptation for a mouse-driven desktop panel, not an omission. The
+assistant action row (copy/speak/👍/👎/regenerate) is always visible but
+kept compact and low-contrast (`--text-muted`, 22px circular tap targets)
+so it doesn't compete with the reply itself.
+
+Copy uses `navigator.clipboard.writeText()` (raw text, no markdown/tag
+cleanup, matching mobile's own uncleaned `Clipboard.setData` call) with a
+`document.execCommand("copy")` fallback for browsers/contexts where the
+Clipboard API is unavailable. Speak uses the Web Speech API
+(`SpeechSynthesisUtterance`); only one message can speak at a time --
+starting a new one cancels whichever was playing, and tapping the same
+button again just stops it, mirroring mobile's `_speakingIndex` pattern
+exactly. Language selection reuses the same RTL Unicode-range heuristic
+(`detect_dir`, `0x0590`-`0x08FF`) already used for bubble/input direction
+elsewhere in this file, matching mobile's own `contentDirOf`-based pick.
+Thumbs up/down are local UI state only (a `data-feedback` attribute on the
+action row, mutually exclusive, toggle-off-if-already-selected) -- never
+sent to the server, matching mobile's own explicitly-documented
+session-only `message.feedback` field.
+
+Verified via a `bench execute` script (stub LLM provider, deleted after
+use, no mutation of `Kashef Chat Settings` at all -- nothing to
+snapshot/restore since it was never touched): two real sends build a
+4-message session, `edit_and_resend` on the 2nd message replaces it and
+regenerates the reply with no length change (no orphaned/duplicated
+messages), and `regenerate` on the resulting last assistant reply replaces
+just that reply while leaving the preceding user message untouched (again
+no length change) -- plus rejection checks for editing a non-user index and
+regenerating a non-assistant index or one with nothing valid before it.
+
+## Not implemented (reserved for later)
+
+`Kashef Chat Tool` (a per-tool enable/approval-override doctype) was
+removed from this rebuild per the updated spec — Phase 1 offers every FAC
+tool the acting user's own permissions grant, matching the mobile app's own
+unfiltered `tools/list` call. A future admin-facing tool allowlist, if
+needed, would be a new addition, not a restoration of the old doctype.
+
+## Bug fix: TTS only reading Latin acronyms out of mixed Arabic/English replies
+
+Reported: clicking the speak (🔊) button on a reply like the "who are you"
+identity answer (mostly Arabic, with "ERPNext"/"KCSC" embedded as Latin
+words) only spoke "ERPNext KCSC" and nothing else, in both directions.
+
+Traced the exact string handed to `SpeechSynthesisUtterance` (both in
+source and in the built dist bundle, byte-for-byte identical) and confirmed
+there was **no stripping/cleanup bug in this app's JS** -- the full,
+untouched message text was already what got passed in. The prior
+implementation built exactly ONE utterance for the WHOLE message, tagged
+with a SINGLE `lang` picked from the first non-whitespace character
+(`detect_dir`). On a client without a properly installed Arabic voice, the
+browser falls back to whatever default voice it has (typically an English
+one) for that single utterance; that voice can pronounce the embedded
+Latin acronyms it recognizes but has no phonemes for Arabic glyphs and
+silently drops them -- explaining exactly why only the Latin fragments were
+audible.
+
+Fix: `split_by_script(text)` breaks the message into contiguous runs by
+script (digits/punctuation/whitespace/emoji stay attached to whichever run
+is active, so a comma or space doesn't force a spurious language switch),
+and `queue_speech_runs()` speaks each run as its own utterance with the
+CORRECT `lang` for that run, explicitly picking a matching voice via
+`speechSynthesis.getVoices()` (waiting once for the async `voiceschanged`
+event, since Chrome's voice list is commonly empty on the very first call
+in a page session -- a real, separate quirk that would otherwise silently
+undermine explicit voice selection). For homogeneous text this produces
+exactly one run, identical to the old behavior; only genuinely mixed text
+gets split. Diagnostic `console.debug` calls log the source text and each
+queued run right before `speak()`, per the debugging request.
+
+Verified via a Node test (`split_by_script` copied verbatim, no DOM/
+SpeechSynthesis needed) against pure-Arabic, pure-English, and mixed
+(both orderings) strings: every case reconstructs the original text
+exactly by concatenating the runs (nothing dropped), and the mixed case
+specifically confirms the full Arabic sentence content -- not just the two
+Latin acronyms -- survives in its own correctly-tagged run. Actual audio
+output (whether a given client machine has an Arabic voice installed at
+all) can't be verified without a real browser+OS; that's a client-side
+voice-pack availability question outside what JS can fix, but with this
+change the English portions are now reliably read by an English voice
+regardless, and the Arabic portions get a genuine, correctly-tagged shot at
+whatever Arabic voice (if any) the client has.
+
+### Follow-up: the script-split fix above still only spoke "ERPNext KCSC"
+
+Verified two things directly before touching any code again, since the
+first fix visibly hadn't worked: (1) fetched the actual live bundle over
+HTTPS (`https://poc.kcsc.com.jo/assets/kashef_chat/dist/js/kashef_chat.
+bundle.<hash>.js`) and confirmed it was byte-identical to the local build
+-- not a stale cache/CDN issue, the previous fix genuinely was what the
+browser was running; (2) pulled the deployed function body itself
+(`grep`-ing the live minified JS around the diagnostic log string) and
+read it back.
+
+That confirmed the real remaining bug: the previous fix queued every
+script-run's utterance via `runs.forEach(...)`, calling
+`window.speechSynthesis.speak()` once per run **synchronously, back to
+back, in the same tick as the preceding `cancel()`**. This is a documented
+Web Speech API / Chrome failure mode -- firing multiple `speak()` calls in
+a tight loop (especially right after `cancel()`) makes the engine silently
+drop all but a few of the queued utterances instead of reliably speaking
+each one in turn. The segmentation itself (`split_by_script`) was already
+correct (proven by the Node test); the bug was purely in HOW the resulting
+runs got handed to `speechSynthesis`.
+
+Fixed by replacing the forEach queue with `speak_run_at(runs, index, ...)`,
+which speaks exactly one utterance and only recurses into the next run
+from that utterance's own `onend`/`onerror` -- never more than one
+utterance in flight at a time. Also added a zero-delay `setTimeout` between
+`cancel()` and the first `speak()` call, another documented workaround for
+the same next-tick-after-cancel unreliability.
+
+Re-verified end to end after this fix: rebuilt (`bench build --app
+kashef_chat`), then fetched the new hashed bundle live over HTTPS again and
+grepped it directly to confirm the new `speak_run_at`-based log line
+(`"[kashef_chat] speak: run "`) is present and the old forEach-based one
+(`"speak: queuing run"`) is gone -- so this is a case where "deployed the
+fix" was actually confirmed against the live URL, not assumed from a local
+build succeeding.
+
+## Voice input: dedicated Whisper API key
+
+Added a "Voice input" section to `Kashef Chat Settings` with
+`whisper_api_key` (Password, label "OpenAI API Key (Whisper - voice)"),
+deliberately separate from the per-row `api_key` on `Kashef Chat Provider`.
+Rationale: a site might run its main chat provider on Claude with no
+OpenAI provider row configured at all, but mobile's voice input always
+calls OpenAI's Whisper transcription endpoint regardless of which provider
+is handling the conversation -- so voice transcription needs its own,
+independently-configured credential rather than borrowing (or silently
+failing to find) an OpenAI provider row's key.
+
+This field only exists in the doctype so far. There is currently no
+voice/mic backend wiring to point at it yet -- the mic button in the
+widget (`kashef_chat.bundle.js`) is still disabled with a "Voice input
+(coming soon)" tooltip; grepped the whole app for any existing
+transcription/whisper/mic code and found none. So there was nothing to
+"rewire" onto this key yet; this is prep work for when that feature is
+actually built (Phase 2, per the original build plan), at which point the
+transcription call should read `frappe.get_single("Kashef Chat
+Settings").whisper_api_key` (via `get_password`), not any provider row's
+own key.
+
+## TTS: abandoned the browser's Web Speech API entirely, moved server-side
+
+Two debugging passes on `speechSynthesis`-based TTS (segmenting by script,
+then fixing a Chrome speak()-queueing bug) both still failed in the same
+way. Root cause, confirmed by the user directly: this isn't a bug in
+either fix -- `speechSynthesis` is fundamentally unreliable for
+mixed-script text because it depends entirely on whatever voices happen to
+be installed on that specific OS/browser, and a single utterance only
+speaks in the one `lang` it's given. The mobile app doesn't hit this
+because `flutter_tts` uses the phone's native TTS engine, which ships with
+real Arabic voices -- there's no browser equivalent to lean on here no
+matter how the JS queues utterances.
+
+Replaced entirely with server-side TTS: `api/voice.py` ->
+`text_to_speech(text)`, a whitelisted method that calls OpenAI's
+`/v1/audio/speech` (via the `openai` Python package already used by
+`llm/openai_provider.py`, model `gpt-4o-mini-tts`, voice `alloy`,
+`response_format="mp3"`) with the FULL message text in one call -- no
+language detection or script-splitting needed, since OpenAI's TTS models
+handle mixed Arabic/English input correctly natively. Uses the same
+`whisper_api_key` added to Kashef Chat Settings for voice input (one
+OpenAI key covers both directions). Returns base64-encoded audio + mime
+type as JSON (consistent with how attachments are already handled
+elsewhere in this app), rather than a raw binary HTTP response, so the
+existing `frappe.call()` pattern works unchanged.
+
+Frontend (`kashef_chat.bundle.js`): `toggle_speak()` now calls this
+endpoint and plays the result through a plain `Audio` object instead of
+`SpeechSynthesisUtterance`. Same play/stop icon toggle behavior as before
+(🔊 idle -> ⏳ loading -> ⏹ playing -> 🔊 on end/stop), with only one
+message speaking at a time -- starting a new one or clicking Stop aborts
+an in-flight request via the captured jqXHR (same abort pattern used for
+Stop-generating) or pauses/tears down the active `Audio` element. All the
+`speechSynthesis`/script-segmentation code (`char_script`,
+`split_by_script`, `pick_voice`, `speak_run_at`) was deleted, not just
+unused -- there is no fallback to the browser API.
+
+Verified with a REAL call to the configured OpenAI key (not a stub, since
+this endpoint's entire value proposition is "does OpenAI's API actually
+handle the full mixed text," which a stub can't prove): requested
+`response_format="wav"` in a one-off diagnostic script to measure exact
+audio duration from the raw PCM byte count (`wave.getnframes()` can't be
+trusted here -- OpenAI streams WAV with the RIFF/data chunk sizes both set
+to `0xFFFFFFFF`/unknown-length, which Python's `wave` module misreports as
+a bogus multi-hour duration). Result: the full 149-character mixed
+Arabic/English identity reply produced **16.15s** of audio, vs. **2.75s**
+for just the two Latin words ("ERPNext KCSC") the old bug used to produce
+-- direct, measured proof the entire message is being synthesized, not
+silently truncated. Also confirmed valid non-trivial mp3 output for pure
+Arabic and pure English messages. Scratch test scripts deleted after use,
+as usual; no Kashef Chat Settings fields were modified (whisper_api_key
+was already set by the time of this test, so nothing needed snapshotting).
+
+## Voice message input (mic button)
+
+Ported from the mobile app's `toggleRecord()`/`_buildRecordingReview()`/
+`transcribeAndSend()` (`lib/ai_assistant_page.dart`, verified via a full
+Explore pass over the actual Dart source, not paraphrase) -- same
+three-phase flow: recording -> review-before-send -> transcribe ->
+auto-send, with no intermediate "edit the transcript" step (the audio
+review already covers that). Ported via the browser's `MediaRecorder`
+(webm/opus) instead of mobile's native m4a/AAC recorder, and the
+transcription call is made server-side (`api/voice.py`) rather than
+directly from the client (mobile calls OpenAI directly since there's no
+backend of its own to proxy through; this app already has one).
+
+**Recording**: `getUserMedia({audio:true})` + `MediaRecorder`, preferring
+`audio/webm;codecs=opus` via `MediaRecorder.isTypeSupported()` with a
+plain `audio/webm` fallback. UI: the mic button itself toggles between
+🎤 (idle) and ⏹ (recording, tap again to stop) -- no separate stop button,
+matching the task's own wording. Unlike mobile's own recording-phase UI
+(confirmed via source: mobile has no pulsing animation there at all --
+only a static dot appears later, in review), this app explicitly adds a
+pulsing red dot + live `m:ss` timer during recording, since that was asked
+for explicitly here; treated as a deliberate, disclosed adaptation rather
+than a mismatch, same as the earlier hover-only edit-pencil decision.
+
+**Review step**: replaces the `.kashef-chat-input` textarea in the same
+flex slot (`.kashef-chat-voice-panel`) with a discard (🗑) button, a
+static (non-pulsing) dot + frozen elapsed time, and a play/pause (▶/⏸)
+preview button that plays the recorded blob via a plain `Audio` object and
+an `URL.createObjectURL()` blob URL (revoked on discard/confirm/cleanup to
+avoid leaking blob URLs). Confirm/send reuses the *same* main send button
+slot already used for the normal send/stop-generating states -- a third
+`kashef-chat-btn-confirm-recording` state, mirroring mobile's own
+three-state `AnimatedSwitcher` (`'stop'` / `'confirm-recording'` /
+`'send'`) exactly, including that confirm-recording looks identical to a
+normal send (same circle, same icon) since mobile does too.
+
+**Transcription** (`api/voice.py` -> `transcribe_audio()`): reads the
+uploaded clip via `frappe.request.files` (same idiom as Frappe core's own
+`upload_file` handler -- `file.stream.read()` / `file.filename`), the
+frontend posting via a raw `$.ajax`/`FormData` call (not `frappe.call()`,
+which doesn't handle binary blobs) to
+`/api/method/kashef_chat.api.voice.transcribe_audio` -- the exact same
+upload pattern already used for file attachments elsewhere in this file.
+Uses the same `whisper_api_key` as TTS. The domain-vocabulary `prompt`
+(bilingual EN/AR ERP terms) is copied verbatim from the mobile app's own
+prompt string. No `language` parameter is passed -- matching mobile,
+which also lets the model auto-detect rather than hardcoding one.
+
+**Model choice deliberately differs from mobile, based on measurement,
+not guesswork**: mobile uses `gpt-4o-transcribe`. Tried that here first
+with the identical bilingual prompt, and measured a reproducible ~20%
+rate (1 mismatch in 5 clean English test sentences, confirmed across
+multiple separate runs) of `gpt-4o-transcribe` *translating* English
+speech into Arabic text instead of transcribing it (e.g. "How many open
+sales invoices do I have this month?" came back as `"كم عدد فواتير
+المبيعات المفتوحة لدي هذا الشهر؟"` -- a fluent, accurate translation, but
+not a transcription). Isolated the cause by comparing the SAME audio
+against `gpt-4o-transcribe` with the full bilingual prompt, no prompt, and
+an English-only prompt, plus `whisper-1` with and without the prompt --
+only `gpt-4o-transcribe` ever mistranslated, and it did so on some TTS
+renders but not others (nondeterministic, likely because it's an
+LLM-based model that can treat a heavily-Arabic `prompt` field more like
+a steering instruction than pure vocabulary biasing, unlike whisper-1's
+classical acoustic model). Since the task's own requirement is "preserve
+whichever language the user actually spoke" and explicitly allowed either
+model, switched to `whisper-1`, which was 100% reliable across the same
+test sentences (English, Arabic, and mixed) in repeated runs.
+
+**Auto-send**: on a successful transcript, the text is written into
+`$textarea` and `send_current_message()` -- the exact same function used
+for typed messages -- is called directly, reusing 100% of the existing
+send/attachment/provider-selection pipeline with no duplication. No
+hidden "reply in the detected language" instruction is injected into the
+LLM-facing message (mobile does this via a `[Voice message — detected
+language: ...]` prefix kept out of the visible chat bubble); the given
+task description didn't ask for that mechanism, and adding it would have
+required threading an LLM-only/not-persisted text override through
+`chat.py`'s send pipeline -- a real architecture change beyond what was
+asked, so it was deliberately left out and is called out here rather than
+silently added or silently skipped without mention.
+
+**Error handling**: mic permission denial, unsupported browsers (no
+`MediaRecorder`/`getUserMedia`), `MediaRecorder` construction failure,
+and any transcription failure (missing key, too-short/empty upload --
+guarded server-side by a `MIN_AUDIO_BYTES` floor before spending an API
+call, OpenAI API error, empty transcript) all surface via
+`frappe.show_alert` with a clear message, never a silent failure or a
+broken send attempt. Server errors raised via `frappe.throw()` are
+extracted from the raw `$.ajax` failure's `_server_messages` payload
+(`extract_ajax_error_message()`) since this endpoint is called via plain
+`$.ajax`, not `frappe.call()`, which would have surfaced them
+automatically.
+
+**Cleanup**: closing the chat panel, starting a new chat, or opening a
+different session while a recording/review is in progress
+(`cancel_voice_flow()`) stops any open mic `MediaStream` tracks and
+revokes any outstanding blob URL, so navigating away mid-recording can't
+leave the browser's microphone indicator on in the background.
+
+Verified end-to-end with a real round-trip test (no stub): generated
+audio via the already-verified TTS endpoint for English, Arabic, and
+mixed-script sentences, fed each into `transcribe_audio()` as a fake
+multipart upload (`werkzeug.datastructures.FileStorage` wrapping the TTS
+bytes, with `frappe.local.request` set directly to work around
+`frappe.request` being an unbound `LocalProxy` outside a real HTTP request
+in a `bench execute` console), and confirmed each transcript closely
+matches the original text (word-overlap check) -- plus the empty/tiny
+upload rejection path. Scratch test scripts deleted after use; no Kashef
+Chat Settings fields were touched.
+
+## Full completeness + portability audit
+
+Requested explicitly to confirm this app would install cleanly and
+fully-featured on a brand-new server via `bench get-app` + `bench
+install-app`, not just work here because of manual state on this dev site.
+
+**Most important finding, not something latent in the code**: this repo's
+git history had exactly one commit -- the original `bench new-app`
+scaffold -- with every feature built across this entire project sitting as
+uncommitted, untracked working-directory files, and no remote configured
+at all. `bench get-app` against this repo's remote would have fetched only
+the empty scaffold; none of the audit below would have mattered without
+fixing this first. Committed everything as part of this audit (see the
+commit(s) this session made); a remote still needs to be added and pushed
+to before `bench get-app <url>` actually works elsewhere -- that's a
+separate, deliberate step left for whoever owns where this gets hosted,
+not something to invent unasked.
+
+**Dependency audit**: walked every `.py` file's imports via `ast` (not
+grep, to catch `from x import y` forms too) and cross-checked every
+non-stdlib, non-`frappe`, non-`kashef_chat` top-level import against
+`pyproject.toml`. Result: `anthropic`, `openai`, `reportlab`,
+`arabic_reshaper` (package `arabic-reshaper`), `bidi` (package
+`python-bidi`) were all already declared with minimum-version bounds
+(`>=`, the idiomatic Frappe-app convention -- exact `==` pins would risk
+conflicting with other apps in the same bench that also depend on these
+same packages); confirmed the currently-installed versions all satisfy
+those bounds. `frappe.utils.xlsxutils` (Excel export) depends on
+`openpyxl`, which is already a Frappe core dependency, not something
+kashef_chat needs to redeclare. The one dependency that was NOT declared
+anywhere: `frappe_assistant_core` itself (an app-level dependency, not a
+pip package) -- added `required_apps = ["frappe_assistant_core"]` to
+`hooks.py`, which makes `bench install-app kashef_chat` install it
+automatically if present in the bench (it still needs `bench get-app
+frappe_assistant_core` run first to fetch its source -- `required_apps`
+installs an already-fetched app, it doesn't fetch new source for you).
+
+**OS-level (non-pip) dependency found**: `api/export.py`'s PDF generation
+hardcodes a path to the DejaVu Sans font
+(`/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`) for Arabic glyph
+support -- this is the Debian/Ubuntu `fonts-dejavu-core` apt package, which
+happens to already be installed on this dev server (confirmed via `dpkg
+-S`) but is NOT guaranteed on a fresh minimal server, and the code's own
+graceful fallback to reportlab's built-in Helvetica (which has zero Arabic
+glyphs) would make Arabic PDF exports silently render as blank/garbled
+boxes elsewhere instead of failing loudly. Declared it in `pyproject.toml`'s
+`[deploy.dependencies.apt]` (Frappe Cloud installs apt packages listed
+there automatically) and documented the manual `apt install
+fonts-dejavu-core` step in README.md for self-hosted benches, since that
+section is Frappe-Cloud-only and doesn't help a manually-managed server.
+
+**JS library audit**: no external JS libraries were ever added -- charts
+use `frappe.utils.make_chart` (Frappe core's own frappe-charts, already
+available in every Desk), and everything else is vanilla jQuery (also
+already loaded by Desk). Confirmed no CDN `<script>`/stylesheet references
+anywhere in the app's code, and no files exist under the site's assets
+folder for this app beyond what `bench build` generates from
+`public/js`/`public/scss` (which are themselves properly tracked app
+files, not one-off site-level drops).
+
+**Full feature audit against actual files** (not memory of having built
+them): re-verified via direct file reads and `git status --porcelain
+--untracked-files=all` that every feature built across this project's
+history is genuinely present in the app's own tracked files -- the native
+Desk panel/header, welcome state + suggestion chips + the exact ported
+welcome message, `history/notes_store.py`'s AICHAT_V1 Note format, the
+redesigned History view (search/relative-timestamps/inline-delete-confirm
+in `kashef_chat.bundle.js`), `api/agent.py` + `integrations/fac_bridge.py`
+for the FAC tool loop and its permission-boundary checks
+(`check_assistant_permission` + `User.assistant_enabled`, mirrored from
+FAC's own MCP endpoint gate), Stop-generating (`api/chat.py`'s
+`cancel_generation` + the cache-flag mechanism), the message action rows
+(`build_edit_button`/`build_assistant_actions`/`edit_and_resend`/
+`regenerate` in `api/chat.py`), voice input (`api/voice.py`'s
+`transcribe_audio` + the recording/review UI), table/chart rendering with
+export/save-to-dashboard (`api/export.py`, `api/dashboard_chart_source.py`,
+the matching Dashboard Chart Source fixture + JS registration file), and
+the `whisper_api_key` field on `Kashef Chat Settings`. Nothing was found
+half-wired or working only via a manual DB tweak that wasn't backed by an
+actual file.
+
+**Checked for DB-only artifacts that a fresh install wouldn't get**
+(the specific things flagged as a risk): queried the DB directly for any
+Role, Custom Field (on `Note`/`Dashboard Chart`/`Dashboard Chart Source`),
+or Workspace matching "kashef" -- found none of any of these actually
+exist. The original `Kashef Chat User` role was removed early in this
+project's own rebuild (documented above) and never recreated; Note,
+Dashboard Chart, and Dashboard Chart Source are all used via their
+existing standard fields, no Custom Fields were ever added to them; the
+app is a floating widget with no Workspace page, so there was never one to
+export. The only fixture-worthy record is the `Dashboard Chart Source`
+"Kashef Chat Chart" already declared in `hooks.py`'s `fixtures` list and
+already present at `fixtures/dashboard_chart_source.json` -- re-ran `bench
+--site poc.kcsc.com.jo export-fixtures --app kashef_chat` and confirmed a
+byte-for-byte no-op diff, so it was already accurate.
+
+**`Kashef Chat Settings` deliberately has no fixture at all**, not just no
+Password-field leakage to avoid: every non-sensitive default it needs
+(`enable_chat`, `max_agent_iterations`, etc.) is already set at the
+doctype-schema level via `"default"` values in `kashef_chat_settings.json`,
+and `system_prompt` is populated by the idempotent `after_migrate` hook
+(`seed_system_prompt`, only fills it if empty, never overwrites an admin's
+edit) -- so there was nothing left that a Settings fixture would add
+without also being tempted to include the `providers` child table (which
+holds Password fields) or `whisper_api_key` (also Password). The only
+genuinely-required manual step on any fresh site is entering real
+provider/whisper API keys, which is exactly the "besides API keys" carve-out
+this audit itself was scoped around.
+
+**Clean-room walkthrough** (see README.md's Installation/Prerequisites
+sections for the user-facing version of this): `bench get-app
+frappe_assistant_core` (if not already in the bench) -> `bench get-app
+<this repo>` -> pip dependencies install automatically from
+`pyproject.toml` as part of that -> `bench --site X install-app
+kashef_chat` (auto-installs `frappe_assistant_core` on that site via
+`required_apps` if it wasn't already installed there) -> `bench build
+--app kashef_chat` (standard for any Frappe app with custom JS/CSS, not
+unique to this one) -> `bench migrate` (seeds the default system prompt,
+syncs the Dashboard Chart Source fixture). At that point the floating chat
+button is already visible (`enable_chat` defaults to on) but attempting to
+chat fails with a clear "No enabled LLM provider is configured" error until
+a System Manager adds a provider row -- this is the expected, intentional
+manual step, not a gap.
