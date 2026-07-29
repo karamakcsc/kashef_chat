@@ -734,7 +734,7 @@
 		if (!$msg.length) return;
 
 		const $content = $msg.find(".kashef-chat-msg-content").first();
-		$msg.find(".kashef-chat-edit-btn").hide();
+		$msg.find(".kashef-chat-msg-actions").hide();
 		$content.hide();
 
 		const $textareaEl = $('<textarea class="kashef-chat-edit-textarea" rows="1"></textarea>')
@@ -760,7 +760,7 @@
 		const cancel_edit = () => {
 			$editWrap.remove();
 			$content.show();
-			$msg.find(".kashef-chat-edit-btn").show();
+			$msg.find(".kashef-chat-msg-actions").show();
 		};
 
 		$actions.find(".kashef-chat-edit-cancel").on("click", cancel_edit);
@@ -1230,7 +1230,7 @@
 		}
 
 		if (role === "user" && typeof index === "number") {
-			$msg.append(build_edit_button(text || "", index));
+			$msg.append(build_user_actions(text || "", index));
 		} else if (role === "assistant" && typeof index === "number") {
 			$msg.append(build_assistant_actions(text || "", index));
 		}
@@ -1241,13 +1241,30 @@
 
 	// ------------------------------------------------------------ msg actions
 
-	function build_edit_button(originalText, index) {
-		const $btn = $('<button class="kashef-chat-edit-btn" title="' + __("Edit and resend") + '">✎</button>');
-		$btn.on("click", (e) => {
+	// Action row under a user (sent) message -- same wording, discards the
+	// assistant reply that followed it (and anything after) and asks the
+	// agent loop to run again; a plain edit_and_resend with the text
+	// unchanged already does exactly that, so it's reused as-is rather than
+	// duplicating the truncate/re-render/API-call logic.
+	function build_user_actions(originalText, index) {
+		const $row = $(
+			'<div class="kashef-chat-msg-actions">' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-regen" title="' + __("Regenerate") + '">↺</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-edit-btn" title="' + __("Edit and resend") + '">✎</button>' +
+				'<button class="kashef-chat-action-btn kashef-chat-action-copy" title="' + __("Copy") + '">📋</button>' +
+			"</div>"
+		);
+		$row.find(".kashef-chat-action-regen").on("click", (e) => {
+			e.stopPropagation();
+			if (state.sending) return;
+			confirm_edit_message(index, originalText);
+		});
+		$row.find(".kashef-chat-edit-btn").on("click", (e) => {
 			e.stopPropagation();
 			start_edit_message(index, originalText);
 		});
-		return $btn;
+		$row.find(".kashef-chat-action-copy").on("click", () => copy_message_text(originalText));
+		return $row;
 	}
 
 	function build_assistant_actions(text, index) {

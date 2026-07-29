@@ -330,12 +330,12 @@ not the turn that produced them) without a full session reload. `send`,
 typing indicator/the abortable `jqXHR` -- so Stop-generating works
 identically no matter which of the three kicked off the in-flight request.
 
-Pencil/edit icon on user bubbles is hover-visible (CSS opacity transition),
-not always-on like the mobile app's touch UI -- an explicit, requested
-adaptation for a mouse-driven desktop panel, not an omission. The
-assistant action row (copy/speak/👍/👎/regenerate) is always visible but
-kept compact and low-contrast (`--text-muted`, 22px circular tap targets)
-so it doesn't compete with the reply itself.
+**Update**: user bubbles originally got only a hover-visible pencil icon,
+positioned outside the bubble. That's since been replaced with a proper
+action row (see "User-message action row" below) matching the assistant
+side's always-visible, flat icon-in-a-row style -- kept compact and
+low-contrast (`--text-muted`, 22px circular tap targets) on both sides so
+neither row competes with the message content itself.
 
 Copy uses `navigator.clipboard.writeText()` (raw text, no markdown/tag
 cleanup, matching mobile's own uncleaned `Clipboard.setData` call) with a
@@ -361,6 +361,39 @@ messages), and `regenerate` on the resulting last assistant reply replaces
 just that reply while leaving the preceding user message untouched (again
 no length change) -- plus rejection checks for editing a non-user index and
 regenerating a non-assistant index or one with nothing valid before it.
+
+## User-message action row (regenerate, edit, copy)
+
+User (sent) bubbles get their own always-visible action row --
+`build_user_actions(originalText, index)` in `kashef_chat.bundle.js`,
+appended by `render_message()` the same way `build_assistant_actions()` is
+appended for the assistant side, so both use the identical
+`.kashef-chat-msg-actions`/`.kashef-chat-action-btn` markup and CSS (flat,
+icon-only, no background/border, `--text-muted` color, hover highlight) --
+one design system across both message sides instead of two.
+
+Three actions, all reusing existing plumbing rather than adding new
+server code:
+
+- **Regenerate (↺)**: same user wording, fresh AI answer. Implemented as
+  `confirm_edit_message(index, originalText)` -- i.e. exactly the
+  edit-and-resend path, just called with the original text unchanged
+  instead of an edited one. This was simpler and more robust than wiring
+  up the assistant-side `regenerate` endpoint from the user bubble: that
+  endpoint requires `messages[message_index]["r"] == "assistant"`, so it
+  would need the *next* message's index and would fail outright on the
+  last message in a thread if no assistant reply exists yet (e.g. after a
+  Stop or a failed send). `edit_and_resend` targets the user message's own
+  index and has no such precondition.
+- **Edit (✎)**: unchanged behavior from before, just moved into the row
+  instead of floating outside the bubble on hover.
+- **Copy**: reuses the same `copy_message_text()` helper as the assistant
+  row.
+
+`start_edit_message()`/its cancel path now hide/show the whole
+`.kashef-chat-msg-actions` row during an in-progress edit (previously just
+the lone pencil button), so mid-edit the row doesn't show a stale
+regenerate/copy pair next to the open textarea.
 
 ## Not implemented (reserved for later)
 
@@ -710,7 +743,8 @@ for the FAC tool loop and its permission-boundary checks
 (`check_assistant_permission` + `User.assistant_enabled`, mirrored from
 FAC's own MCP endpoint gate), Stop-generating (`api/chat.py`'s
 `cancel_generation` + the cache-flag mechanism), the message action rows
-(`build_edit_button`/`build_assistant_actions`/`edit_and_resend`/
+on both sides of the conversation (`build_user_actions`/
+`build_assistant_actions` in `kashef_chat.bundle.js`, `edit_and_resend`/
 `regenerate` in `api/chat.py`), voice input (`api/voice.py`'s
 `transcribe_audio` + the recording/review UI), table/chart rendering with
 export/save-to-dashboard (`api/export.py`, `api/dashboard_chart_source.py`,
