@@ -197,20 +197,26 @@
 	}
 
 	// A Collaborate Notification Log entry's `link` points at
-	// /app?kashef_room=<room> (a room message/shared conversation) or
-	// /app?kashef_collab=1 (a department request) -- see
-	// kashef_chat.api.collaborate._room_link -- rather than the raw
-	// doctype form, so clicking it actually opens kashef_chat with the
-	// relevant room/view active. Consumes (removes) the param afterwards
-	// so a page refresh doesn't keep re-opening it.
+	// /app?kashef_room=<room> (a room message/shared conversation),
+	// /app?kashef_collab=1 (a department request), or
+	// /app?kashef_approval_doctype=X&kashef_approval_docname=Y (a pending
+	// approval -- see kashef_chat.approvals.notifications._approval_link)
+	// rather than the raw doctype form, so clicking it actually opens
+	// kashef_chat with the relevant room/view active. Consumes (removes)
+	// the params afterwards so a page refresh doesn't keep re-opening it.
 	function handle_collab_deep_link() {
 		const params = new URLSearchParams(window.location.search);
 		const roomName = params.get("kashef_room");
 		const openCollab = params.get("kashef_collab");
-		if (!roomName && !openCollab) return;
+		const approvalDoctype = params.get("kashef_approval_doctype");
+		const approvalDocname = params.get("kashef_approval_docname");
+		if (!roomName && !openCollab && !(approvalDoctype && approvalDocname)) return;
 
 		if (roomName) {
 			open_room_from_notification(roomName);
+		} else if (approvalDoctype && approvalDocname) {
+			open_panel();
+			open_approval_detail(approvalDoctype, approvalDocname);
 		} else {
 			open_panel();
 			open_collaborate_menu();
@@ -218,6 +224,8 @@
 
 		params.delete("kashef_room");
 		params.delete("kashef_collab");
+		params.delete("kashef_approval_doctype");
+		params.delete("kashef_approval_docname");
 		const qs = params.toString();
 		const new_url = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
 		window.history.replaceState({}, "", new_url);
@@ -1126,6 +1134,7 @@
 		if (frappe.realtime) {
 			frappe.realtime.on("kashef_chat_room_message", on_incoming_room_message);
 			frappe.realtime.on("kashef_chat_typing", on_incoming_typing);
+			frappe.realtime.on("kashef_chat_pending_approval", on_incoming_pending_approval);
 			// Department request notifications have no dedicated realtime
 			// event of their own -- they ride Frappe's own bell-icon
 			// channel (NotificationLog.after_insert publishes this same
@@ -2467,6 +2476,20 @@
 	// real transition labels vary per site/doctype (there's no single
 	// literal "Approve" to special-case).
 	const APPROVAL_PRIMARY_ACTION_RX = /approv|accept|confirm|submit|complete/i;
+	// Classifies the workflow state banner's color -- same "match on
+	// keyword, since real state names vary per site/doctype" reasoning as
+	// the button emphasis above. Checked in this order (rejected first) so
+	// a state like "Rejected - Approved by manager" -- unlikely, but not
+	// impossible -- doesn't get miscategorized by the more common word.
+	const APPROVAL_STATE_REJECTED_RX = /reject|denied|refus|declin/i;
+	const APPROVAL_STATE_APPROVED_RX = /approv|complet|closed|paid|accept/i;
+
+	function classify_workflow_state(state) {
+		if (!state) return "pending";
+		if (APPROVAL_STATE_REJECTED_RX.test(state)) return "rejected";
+		if (APPROVAL_STATE_APPROVED_RX.test(state)) return "approved";
+		return "pending";
+	}
 
 	function load_approval_detail() {
 		const doctype = state.approvals.current_doctype;
@@ -2486,45 +2509,112 @@
 			});
 
 		frappe
-			.call({ method: "kashef_chat.api.approvals.get_document_transitions", args: { doctype, docname } })
+			.call({ method: "kashef_chat.api.approvals.get_document_actions", args: { doctype, docname } })
 			.then((r) => {
 				if (state.approvals.current_doctype !== doctype || state.approvals.current_docname !== docname) return;
-				render_approval_actions($actions, r.message || []);
+				render_approval_actions($actions, r.message || {});
 			});
 	}
 
 	function render_approval_fields($fields, summary) {
 		$fields.empty();
-		const rows = [
-			{ label: __("Status"), value: summary.workflow_state },
+
+		// Workflow state -- a colored banner (not a plain field row), with
+		// the workflow's own name alongside it.
+		if (summary.workflow_state) {
+			const category = classify_workflow_state(summary.workflow_state);
+			const $banner = $('<div class="kashef-chat-approval-state-banner"></div>').addClass(
+				"kashef-chat-approval-state-" + category
+			);
+			$('<span class="kashef-chat-approval-state-label"></span>').text(summary.workflow_state).appendTo($banner);
+			if (summary.workflow_name) {
+				$('<span class="kashef-chat-approval-state-workflow"></span>')
+					.text(summary.workflow_name)
+					.appendTo($banner);
+			}
+			$fields.append($banner);
+		}
+
+		[
 			{ label: __("Owner"), value: summary.owner },
 			{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
-		].concat(summary.fields || []);
+		]
+			.concat(summary.fields || [])
+			.forEach((row) => {
+				if (!row.value) return;
+				const $row = $('<div class="kashef-chat-approval-field-row"></div>');
+				$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
+				$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
+				$fields.append($row);
+			});
 
-		rows.forEach((row) => {
-			if (!row.value) return;
-			const $row = $('<div class="kashef-chat-approval-field-row"></div>');
-			$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
-			$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
-			$fields.append($row);
+		// Geolocation -- a simple OpenStreetMap embed (no API key needed,
+		// unlike Google's static maps) rather than raw GeoJSON or nothing.
+		(summary.geolocation_fields || []).forEach((geo) => {
+			const $wrap = $('<div class="kashef-chat-approval-map"></div>');
+			$('<div class="kashef-chat-approval-field-label"></div>').text(geo.label).appendTo($wrap);
+			const delta = 0.01;
+			const bbox = [geo.lng - delta, geo.lat - delta, geo.lng + delta, geo.lat + delta].join(",");
+			$("<iframe>")
+				.attr({
+					src: "https://www.openstreetmap.org/export/embed.html?bbox=" + bbox + "&marker=" + geo.lat + "," + geo.lng,
+					loading: "lazy",
+				})
+				.appendTo($wrap);
+			$fields.append($wrap);
 		});
+
+		// Signature/base64-image fields -- rendered as real images in a
+		// dedicated section, not dumped as base64 text or dropped.
+		if ((summary.image_fields || []).length) {
+			const $section = $('<div class="kashef-chat-approval-attachments"></div>');
+			$('<div class="kashef-chat-approval-attachments-title"></div>').text(__("Attachments")).appendTo($section);
+			summary.image_fields.forEach((img) => {
+				const $item = $('<div class="kashef-chat-approval-attachment-item"></div>');
+				$('<div class="kashef-chat-approval-field-label"></div>').text(img.label).appendTo($item);
+				$("<img>").attr("src", img.value).addClass("kashef-chat-approval-attachment-image").appendTo($item);
+				$section.append($item);
+			});
+			$fields.append($section);
+		}
 	}
 
-	function render_approval_actions($actions, transitions) {
+	// Both branches (workflow transitions vs. docstatus actions) end up
+	// calling one of these method/arg-shape pairs -- kept in one place so
+	// the click handler and the reload-after-success logic don't have to
+	// duplicate the has_workflow branching.
+	const DOCSTATUS_ACTION_METHODS = {
+		save: "kashef_chat.api.approvals.save_document",
+		submit: "kashef_chat.api.approvals.submit_document",
+		cancel: "kashef_chat.api.approvals.cancel_document",
+		amend: "kashef_chat.api.approvals.amend_document",
+	};
+
+	function render_approval_actions($actions, data) {
 		$actions.empty();
-		if (!transitions.length) {
+		const items = data.has_workflow ? data.transitions : data.docstatus_actions;
+		if (!items || !items.length) {
 			$actions.append(
 				$('<div class="kashef-chat-history-empty"></div>').text(__("No actions available to you right now."))
 			);
 			return;
 		}
 
-		transitions.forEach((t) => {
-			const isPrimary = APPROVAL_PRIMARY_ACTION_RX.test(t.action || "");
+		items.forEach((item) => {
+			const label = data.has_workflow ? item.action : item.label;
+			const isPrimary = data.has_workflow
+				? APPROVAL_PRIMARY_ACTION_RX.test(item.action || "")
+				: item.action === "submit" || item.action === "save";
 			const $btn = $("<button></button>")
 				.addClass(isPrimary ? "kashef-chat-collab-submit" : "kashef-chat-approval-action-btn")
-				.text(t.action);
-			$btn.on("click", () => confirm_approval_action(t.action));
+				.text(label);
+			$btn.on("click", () => {
+				if (data.has_workflow) {
+					confirm_approval_action(item.action);
+				} else {
+					confirm_docstatus_action(item.action, label);
+				}
+			});
 			$actions.append($btn);
 		});
 	}
@@ -2540,6 +2630,66 @@
 					refresh_approvals_badge();
 				});
 		});
+	}
+
+	function confirm_docstatus_action(action, label) {
+		const doctype = state.approvals.current_doctype;
+		const docname = state.approvals.current_docname;
+		frappe.confirm(__("{0} this document?", [label]), () => {
+			frappe
+				.call({ method: DOCSTATUS_ACTION_METHODS[action], args: { doctype, docname } })
+				.then((r) => {
+					// Amending creates a new draft doc -- jump straight to
+					// viewing that one rather than reloading the now-
+					// cancelled original.
+					if (action === "amend" && r.message && r.message.new_docname) {
+						open_approval_detail(doctype, r.message.new_docname);
+					} else {
+						load_approval_detail();
+					}
+				});
+		});
+	}
+
+	// Live "added"/"resolved" push from kashef_chat.approvals.notifications
+	// (see that module's docstring for exactly which paths reliably trigger
+	// "resolved" today). Always refreshes the badge; only re-renders the
+	// currently-open approvals screen if it's actually showing something
+	// this event could affect.
+	function on_incoming_pending_approval(data) {
+		refresh_approvals_badge();
+
+		if (data.change === "added") {
+			play_notification_cue("notification");
+			const $alert = frappe.show_alert({
+				message: __("{0} {1} needs your approval", [data.reference_doctype, data.reference_name]),
+				indicator: "orange",
+			});
+			$alert
+				.css("cursor", "pointer")
+				.on("click", () => open_approval_from_notification(data.reference_doctype, data.reference_name));
+		}
+
+		if (state.view !== "approvals") return;
+
+		if (data.change === "added" && state.approvals.screen === "list" && state.approvals.tab === "Open") {
+			render_approvals_list();
+		} else if (data.change === "resolved") {
+			if (state.approvals.screen === "list") {
+				render_approvals_list();
+			} else if (
+				state.approvals.screen === "detail" &&
+				state.approvals.current_doctype === data.reference_doctype &&
+				state.approvals.current_docname === data.reference_name
+			) {
+				load_approval_detail();
+			}
+		}
+	}
+
+	function open_approval_from_notification(doctype, docname) {
+		open_panel();
+		open_approval_detail(doctype, docname);
 	}
 
 	// --------------------------------------------------------------------- voice

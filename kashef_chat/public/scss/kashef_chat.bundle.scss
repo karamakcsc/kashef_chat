@@ -865,6 +865,81 @@
 	word-break: break-word;
 }
 
+// Workflow state -- a colored banner rather than a plain field row, colored
+// by category (amber/green/red -- same reasoning as the department-request
+// status pills, reusing the exact same theme-variable pairs already
+// established elsewhere in this file rather than inventing new ones).
+.kashef-chat-approval-state-banner {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 8px 12px;
+	border-radius: 8px;
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.kashef-chat-approval-state-pending {
+	background: var(--bg-light-yellow, #fdf3d8);
+	color: var(--text-on-yellow, #8a5a00);
+}
+
+.kashef-chat-approval-state-approved {
+	background: var(--bg-green, #e4f5e9);
+	color: var(--text-on-green, #16794c);
+}
+
+.kashef-chat-approval-state-rejected {
+	background: var(--alert-bg-danger, #fdd);
+	color: var(--alert-text-danger, #a11);
+}
+
+.kashef-chat-approval-state-workflow {
+	font-weight: 400;
+	font-size: 11px;
+	opacity: 0.75;
+}
+
+.kashef-chat-approval-map {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+
+	iframe {
+		width: 100%;
+		height: 160px;
+		border: 1px solid var(--border-color);
+		border-radius: 8px;
+	}
+}
+
+.kashef-chat-approval-attachments {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.kashef-chat-approval-attachments-title {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-muted);
+	text-transform: uppercase;
+	letter-spacing: 0.02em;
+}
+
+.kashef-chat-approval-attachment-item {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.kashef-chat-approval-attachment-image {
+	max-width: 100%;
+	max-height: 220px;
+	border-radius: 8px;
+	border: 1px solid var(--border-color);
+}
+
 .kashef-chat-approval-actions {
 	display: flex;
 	flex-wrap: wrap;

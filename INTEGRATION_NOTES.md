@@ -1718,3 +1718,158 @@ non-workflow branch) was not ported -- every entry in this inbox originates
 from a `Workflow Action` record, which by definition only exists when an
 active workflow is present, so that fallback path has no reachable case
 here.
+
+## Pending Approvals: making notifications and the Document Viewer actually live
+
+An audit found the first Pending Approvals pass shipped with two real
+gaps rather than the intended feature: no notification/live-update
+mechanism at all (the badge only ever refreshed once, on panel init), and
+a Document Viewer whose field summary/actions were thinner than specified
+(a blunt `in_list_view or bold` field filter, no workflow-state banner, no
+Geolocation/Signature rendering, no action bar at all for a no-workflow
+doctype). Both are now genuinely wired up and verified against real data
+on this site, not just re-stubbed.
+
+### Notifications: the qb-update gotcha
+
+The obvious design -- a `doc_events["Workflow Action"]` hook covering
+`after_insert` (new pending action) and `on_update` (status leaves `"Open"`)
+-- turned out to only be half-reliable, for a reason only found by reading
+Frappe core directly rather than assuming the hook would fire symmetrically:
+
+- **`after_insert` is fully reliable.** `create_workflow_actions_for_roles`
+  (`apps/frappe/frappe/workflow/doctype/workflow_action/workflow_action.py`)
+  creates new Workflow Action rows via a real `frappe.get_doc({...}).insert()`,
+  so `doc_events["Workflow Action"]["after_insert"]` fires every time,
+  verified live against this site (see below).
+- **`on_update` is correctly wired but does NOT fire for Frappe's own normal
+  completion path.** `update_completed_workflow_actions_using_role` marks a
+  Workflow Action `"Completed"` via a raw `frappe.qb.update(WorkflowAction)
+  .set(...).run()` call -- a query-builder statement that writes directly to
+  the table, bypassing the Document/ORM layer (and therefore every
+  `doc_events` hook) entirely. This isn't a maybe -- it's what actually runs,
+  confirmed by reading the function body. So relying on `on_update` alone,
+  as first specified, would have shipped a hook that looked correct and
+  never fired in practice for a real approval.
+
+The fix: `kashef_chat/approvals/notifications.py` still registers both
+hooks (`on_update` is correct in principle and will fire in the rare case a
+Workflow Action ever *is* saved through the ORM), but the actual reliable
+trigger for "push a live resolved/removed event" is a direct call --
+`api/approvals.py`'s `apply_action()` calls `notifications.notify_resolved()`
+itself, right after a successful `apply_workflow()`, since that's the one
+path this app fully controls. **Known, honestly-flagged gap**: an action
+taken through Desk's own native workflow UI (bypassing kashef_chat
+entirely) still has no live push today -- Frappe genuinely has no reliable
+hook for "a Workflow Action was just completed" other than this app's own
+call site, so those still only update on the next badge/list refresh. A
+truly complete fix would require a Frappe core change (not something to
+attempt from an app); this is called out here rather than pretending
+kashef_chat achieves full coverage.
+
+### Notifications: `Workflow Action.user` is never actually populated
+
+The obvious implementation -- "create a notification for `doc.user`" --
+doesn't work, because `Workflow Action.user` is a real field in the schema
+that Frappe's own `create_workflow_actions_for_roles` never sets (confirmed
+against every real `Workflow Action` row on this site: `user` was `None` in
+100% of them). Actual access control is via the `permitted_roles` child
+table instead. `_resolve_action_users()` in `notifications.py` resolves the
+real target list: intersects `permitted_roles` against `Has Role` for
+enabled users, with an explicit special case for the `"All"` role (which,
+also confirmed against real data, is never reflected as an explicit `Has
+Role` row for any user -- resolving it naively would silently notify
+nobody for any workflow that grants access via `"All"`, which is common).
+`Guest` and the acting session user (self-notification for one's own
+just-triggered pending action) are excluded, matching the same
+self-exclusion convention already used in `_notify_room_message`/
+`send_department_request`.
+
+**Verified live** (created, exercised, and fully cleaned up a disposable
+test `Workflow Action` row referencing a real Purchase Order -- no
+business document state was touched): the `after_insert` hook fired,
+resolved both real enabled non-admin users on this site via the `"All"`
+role fallback, excluded the acting Administrator session correctly, created
+real `Notification Log` rows with the exact expected subject
+(`"Purchase Order PUR-ORD-2026-00033 needs your approval"`) and link
+(`/app?kashef_approval_doctype=Purchase+Order&kashef_approval_docname=PUR-ORD-2026-00033`),
+and left zero residue after cleanup. `notify_resolved()` was also exercised
+directly against real documents (including one with zero `Workflow Action`
+rows, to confirm it no-ops safely rather than erroring).
+
+### Deep link and realtime event
+
+`_approval_link()` reuses the exact mechanism `_room_link()` already
+established rather than inventing a second one:
+`/app?kashef_approval_doctype=X&kashef_approval_docname=Y`, read by
+`handle_collab_deep_link()` in the JS bundle (extended alongside the
+existing `kashef_room`/`kashef_collab` params) and consumed the same way
+(stripped from the URL after handling, so a refresh doesn't re-trigger it).
+The realtime channel is a new `kashef_chat_pending_approval` event
+(`{change: "added"|"resolved", reference_doctype, reference_name, ...}`),
+handled client-side by `on_incoming_pending_approval()`: `"added"` plays the
+existing `play_notification_cue("notification")` (already
+`enable_notification_sounds`-gated) and shows a clickable
+`frappe.show_alert`; both cases refresh the badge and, if the Pending
+Approvals view is actually open, re-render the affected list/detail screen
+live.
+
+### Document Viewer: field selection, workflow banner, docstatus actions, Geolocation, Signature
+
+- **Field selection** (`_select_summary_fields` in `api/approvals.py`)
+  replaced the old `in_list_view or bold` filter with an explicit skip-list
+  (`name`/`owner`/`creation`/`modified`/`modified_by`/`docstatus`/`idx`/
+  `amended_from`/`workflow_state`/`naming_series`/`_`-prefixed) and a
+  priority-ordering list (`title`/`subject`/`status`/party-ish fields, then
+  any `Date`/`Datetime` field, then everything else in the doctype's own
+  field order), capped at 12. Verified against a real Purchase Order: the
+  cap correctly surfaced `Status`/`Supplier`/`Supplier Name`/`Date`/
+  `Required By` first, per the priority list, before falling through to
+  the doctype's remaining fields.
+- **Workflow state** is now returned separately (`workflow_name`/
+  `workflow_state`, not folded into the `fields` list) and rendered
+  client-side as a colored banner, not a plain row -- category classified
+  by a keyword regex (same "match on keyword, since real state names vary
+  per site/doctype" reasoning already used for the transition-button
+  emphasis heuristic): `reject/denied/refus/declin` -> red
+  (`--alert-bg-danger`/`--alert-text-danger`), `approv/complet/closed/paid/
+  accept` -> green (`--bg-green`/`--text-on-green`), else amber
+  (`--bg-light-yellow`/`--text-on-yellow` -- the same pair the
+  department-request "In Progress" chip already uses). All three pairs are
+  existing Frappe theme tokens already used elsewhere in this file, not new
+  hardcoded colors.
+- **Docstatus actions**: `get_document_actions()` (renamed from
+  `get_document_transitions()`, now dual-purpose) returns
+  `{has_workflow, transitions, docstatus_actions}`. When
+  `get_workflow_name(doctype)` is falsy -- possible if a workflow was
+  deactivated after its Workflow Action rows were already created, the one
+  realistic way an inbox entry (which by definition came from a
+  `Workflow Action`, i.e. an active workflow at the time) can end up with
+  no active workflow *now* -- it returns docstatus-appropriate actions
+  instead: Save Draft + Submit (docstatus 0, Submit only if
+  `meta.is_submittable`), Cancel (docstatus 1), Amend (docstatus 2, only if
+  submittable). New endpoints `save_document`/`submit_document`/
+  `cancel_document`/`amend_document` back these, each permission-checked
+  (`check_permission("write"/"submit"/"cancel"/"amend")`) and wrapped in the
+  same `ValidationError`-passthrough/generic-catch pattern as `apply_action`.
+  `amend_document` returns the new draft's name so the client jumps straight
+  to viewing it instead of reloading the now-cancelled original.
+- **Geolocation**: detected by `fieldtype == "Geolocation"`, GeoJSON parsed
+  server-side (`_extract_geolocation_point`) to pull the first `Point`
+  feature's coordinates (skipped gracefully, not erroring the whole
+  summary, if a field holds a non-Point geometry or fails to parse), and
+  rendered client-side as an OpenStreetMap `embed.html` iframe -- no API
+  key needed (unlike Google's static maps), which matters since this
+  project has no maps API key configured anywhere. Verified against a real
+  `Lima Document` record with a populated Geolocation field: coordinates
+  extracted correctly (a real Amman-area lat/lng).
+- **Signature/base64 images**: detected by `fieldtype == "Signature"` OR
+  any field value starting with `data:image/` (covers a raw base64 image
+  blob stored in a Text/Data/etc. field, per the spec, without generically
+  sniffing every long string as a possible image -- that would be far more
+  fragile/expensive than the two concrete cases actually asked for).
+  Bucketed into `image_fields` and rendered as real `<img>` elements inside
+  a dedicated "Attachments" section, not dumped as raw text. Verified
+  against the same real `Lima Document` record, which has two real
+  `Signature` fields (`cfo`/`ceo`) with real base64 PNG data -- both
+  detected and returned correctly.

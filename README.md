@@ -28,13 +28,20 @@ plain internal messaging alongside the AI assistant:
 
 A separate **Pending Approvals** header icon opens a generic inbox over
 Frappe's own Workflow engine — Pending/Approved tabs over any doctype's
-`Workflow Action` records, a read-only document summary, whatever workflow
-transitions are available to the current user, and a "More details" button
-(next to a Refresh icon, same low-emphasis style — not styled like the
-workflow action buttons below it) that opens the document's real Desk form
-in a new tab via `frappe.utils.get_url_to_form`. This is unrelated to the AI
-assistant/Collaborate — no LLM, no FAC, just Frappe's native
-`get_transitions`/`apply_workflow` (see `INTEGRATION_NOTES.md` for why).
+`Workflow Action` records, a read-only document summary (workflow state as
+a colored banner, Geolocation fields as a map preview, Signature/base64
+image fields as real images in an Attachments section), whatever workflow
+transitions are available to the current user (or Save/Submit/Cancel/Amend
+for a doctype with no active workflow), and a "More details" button (next
+to a Refresh icon, same low-emphasis style — not styled like the action
+buttons below it) that opens the document's real Desk form in a new tab via
+`frappe.utils.get_url_to_form`. New pending actions push a live badge
+update, a bell notification, and a sound cue to whoever can act on them;
+resolving one removes it and decrements the badge live for everyone who
+could have. This is unrelated to the AI assistant/Collaborate — no LLM, no
+FAC, just Frappe's native `get_transitions`/`apply_workflow` (see
+`INTEGRATION_NOTES.md` for why, and for an important gotcha around when the
+live "resolved" push does and doesn't fire).
 
 Both bell-icon (Notification Log) and realtime (Socket.IO) notifications
 are wired up, with click-through back into the right room/screen, and

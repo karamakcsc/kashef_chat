@@ -173,13 +173,18 @@ has_permission = {
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+# Pending Approvals notifications (see kashef_chat/approvals/notifications.py
+# for why on_update alone isn't the reliable trigger for the normal
+# completion path -- Frappe's own workflow engine completes a Workflow
+# Action via a raw query-builder update that bypasses this hook; the actual
+# live "resolved" push is also triggered directly from
+# api/approvals.py's apply_action()).
+doc_events = {
+	"Workflow Action": {
+		"after_insert": "kashef_chat.approvals.notifications.notify_new_pending_action",
+		"on_update": "kashef_chat.approvals.notifications.notify_resolved_pending_action",
+	},
+}
 
 # Scheduled Tasks
 # ---------------
