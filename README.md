@@ -14,12 +14,13 @@ conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
 with transcription, rich reply rendering (tables/charts with export to
-PDF/Excel/email and save-to-dashboard, `<open_document>` references
-rendered as a real inline document card — icon/status/fields/Geolocation
-map/Signature images/actions/"More details", not raw tag text or a plain
-link; mentioning several documents at once renders one compact tappable
-list instead of stacking a full card per document), and a **Collaborate**
-menu for plain internal messaging alongside the AI assistant:
+PDF/Excel/email and save-to-dashboard, `<open_document>` references —
+one or several — rendered as compact, tappable reference rows, not raw
+tag text or a plain link; tapping one opens that single document's full
+Document Viewer — the same screen-swap Pending Approvals uses, with its
+field grid/Geolocation map/Signature images/action bar/"More details",
+not an inline card in the chat scroll), and a **Collaborate** menu for
+plain internal messaging alongside the AI assistant:
 
 - **Chats** — Direct/Group/Public rooms with attachments (images render
   inline, other files as a download chip), a live "X is typing…"
@@ -147,15 +148,17 @@ not something kashef_chat should duplicate.
 **Frappe Assistant Core tool configuration** (Desk → Assistant Core
 Settings → FAC Tool Configuration) is worth a look on any site, not just
 this one: `run_python_code`/`run_database_query` execute raw Python/SQL
-and bypass normal doctype permission checks. On this project's own site
-`run_database_query` was disabled (no documented, guardrailed use for it
-anywhere) while `run_python_code` was kept enabled (it has a real,
-guardrailed use case — cross-doctype aggregation `list_documents` can't
-express — spelled out in the system prompt's own `run_python_code — WHEN
-TO USE & HOW` section). That's a per-site FAC configuration choice, not
-something kashef_chat's install process changes for you — see
-`INTEGRATION_NOTES.md` for the full investigation (it also turned up why
-the model reached for `run_python_code` unnecessarily in the first place).
+and bypass normal doctype permission checks. Both were disabled on this
+project's own site after real, repeated evidence of the assistant reaching
+for `run_python_code` even for questions `list_documents` already answers
+directly (it returns an accurate `total_count` field, independent of how
+many rows are actually returned — the assistant just wasn't told that
+clearly enough at first). `run_python_code` was initially kept enabled for
+its one documented use case (cross-doctype aggregation `list_documents`
+can't express), but a second real recurrence of the same simple-query
+misuse outweighed that — see `INTEGRATION_NOTES.md` for the full,
+two-round investigation. That's a per-site FAC configuration choice, not
+something kashef_chat's install process changes for you.
 
 Upgrading from an older install: a migration patch runs automatically on
 `bench migrate` and converts any existing 1:1 messages into the new

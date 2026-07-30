@@ -968,27 +968,42 @@
 	gap: 8px;
 	padding: 0 12px 12px;
 	margin-top: auto;
-
-	// Reused from the Share/Department Request forms, but sitting inline
-	// among other action buttons here rather than alone at the bottom of a
-	// form -- its standalone top margin would misalign it in a row.
-	.kashef-chat-collab-submit {
-		margin: 0;
-	}
 }
 
-.kashef-chat-approval-action-btn {
-	padding: 8px 14px;
-	border-radius: 18px;
-	border: 1px solid var(--border-color);
-	background: var(--control-bg);
-	color: var(--text-color);
-	font-size: 13px;
+// Prominent, full-width, bold -- the primary thing to notice on this
+// screen, not a quiet secondary control. Several available actions sit
+// side by side (flex: 1 each splits the row evenly) rather than stacked.
+.kashef-chat-approval-action-btn-prominent {
+	flex: 1;
+	min-width: 120px;
+	padding: 14px 12px;
+	border-radius: 10px;
+	border: none;
+	font-size: 14px;
+	font-weight: 700;
+	text-align: center;
+	color: var(--neutral, #fff);
 	cursor: pointer;
 
 	&:hover {
-		background: var(--bg-light-gray, var(--control-bg));
+		filter: brightness(1.08);
 	}
+}
+
+// Colored by the action's actual outcome (classify_action_outcome), not a
+// generic primary/secondary distinction -- the same green/red/blue theme
+// tokens already used for the workflow-state banner and status pills, not
+// new hardcoded colors.
+.kashef-chat-approval-action-btn-approve {
+	background: var(--green-600, #30a66d);
+}
+
+.kashef-chat-approval-action-btn-reject {
+	background: var(--red-500, #e03636);
+}
+
+.kashef-chat-approval-action-btn-neutral {
+	background: var(--blue-500, #0289f7);
 }
 
 // Shown instead of an empty action bar when the current user's role permits
@@ -1010,55 +1025,42 @@
 	}
 }
 
-// --------------------------------------------------- inline document card
+// --------------------------------------------------- document reference rows
 
-// <open_document> rendered as a real card in the chat thread (mirrors the
-// mobile app's own document card) instead of the raw tag text or a plain
-// link -- see render_document_card in the JS bundle. Sits as its own
-// block-level element, not inline with the surrounding message text.
-.kashef-chat-doc-card {
+// <open_document> rendered as a compact, tappable reference row in the
+// chat thread (one or several, see render_document_list_card in the JS
+// bundle) instead of raw tag text, a plain link, or a full card inline --
+// tapping a row navigates to the real Document Viewer screen (the same one
+// Pending Approvals uses) rather than expanding anything in place.
+.kashef-chat-doc-list-card {
 	align-self: flex-start;
 	max-width: 100%;
 	width: 280px;
 	margin-top: 6px;
-	padding: 10px;
 	border: 1px solid var(--border-color);
 	background: var(--card-bg, var(--control-bg));
 	border-radius: 10px;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-}
-
-.kashef-chat-doc-card-header {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
-
-.kashef-chat-doc-card-title-wrap {
-	flex: 1;
-	min-width: 0;
-}
-
-.kashef-chat-doc-card-title {
-	font-size: 13px;
-	font-weight: 600;
-	color: var(--text-color);
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
-.kashef-chat-doc-card-subtitle {
+.kashef-chat-doc-list-row {
+	border-radius: 0;
+
+	&:not(:last-child) {
+		border-bottom: 1px solid var(--border-color);
+	}
+}
+
+.kashef-chat-doc-list-row-subtitle {
 	font-size: 11px;
 	color: var(--text-muted);
 }
 
-// Colored by workflow state/docstatus (see classify_workflow_state /
-// classify_docstatus) -- same amber/green/red theme-token pairs already
-// established for the Approvals Document Viewer's state banner, not new
-// hardcoded colors.
+// Colored by workflow state (see classify_workflow_state) -- same
+// amber/green/red theme-token pairs already established for the Approvals
+// Document Viewer's own state banner, not new hardcoded colors. Shared
+// between this row's status pill and the Document Viewer's action
+// buttons (see .kashef-chat-approval-action-btn-* below).
 .kashef-chat-doc-card-status {
 	flex-shrink: 0;
 	font-size: 10px;
@@ -1080,153 +1082,6 @@
 .kashef-chat-doc-card-status-rejected {
 	background: var(--alert-bg-danger, #fdd);
 	color: var(--alert-text-danger, #a11);
-}
-
-.kashef-chat-doc-card-section-title {
-	font-size: 10px;
-	font-weight: 600;
-	color: var(--text-muted);
-	text-transform: uppercase;
-	letter-spacing: 0.02em;
-}
-
-// Same 8px rhythm as the card's own outer sections (header/title/fields/
-// extra/actions/more-btn) -- so multiple blocks within $extra (a map per
-// Geolocation field, the attachments section) read at the same visual
-// tier as everything else in the card, rather than a smaller nested gap.
-.kashef-chat-doc-card-fields,
-.kashef-chat-doc-card-extra {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-
-	&:empty {
-		display: none;
-	}
-}
-
-// .kashef-chat-approval-actions is reused as-is for its flex/gap/button
-// styling, but its own padding/margin-top are tuned for sitting at the
-// bottom of the full-screen Approvals view, not a compact 280px card
-// that already provides its own consistent padding.
-.kashef-chat-doc-card > .kashef-chat-approval-actions {
-	padding: 0;
-	margin-top: 0;
-}
-
-// Same 4px "caption -> content" gap as .kashef-chat-approval-map/
-// -attachment-item (label directly above its own visual content).
-.kashef-chat-doc-card-map {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-}
-
-.kashef-chat-doc-card-map-tile-wrap {
-	position: relative;
-	width: 100%;
-	height: 140px;
-	overflow: hidden;
-	border-radius: 8px;
-	border: 1px solid var(--border-color);
-}
-
-.kashef-chat-doc-card-map-tile {
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
-}
-
-// Positioned via inline left/top (exact pixel offset within the tile,
-// computed in osm_tile_info) -- red is a deliberate exception to this
-// app's usual blue accent, matching the universal map-pin color
-// convention rather than "AI chrome".
-.kashef-chat-doc-card-map-pin {
-	position: absolute;
-	transform: translate(-50%, -100%);
-	width: 20px;
-	height: 20px;
-	stroke: var(--red-500, #e03636);
-	fill: var(--red-500, #e03636);
-	pointer-events: none;
-}
-
-.kashef-chat-doc-card-map-link {
-	font-size: 12px;
-	color: var(--blue-500, #0289f7);
-	text-decoration: none;
-
-	&:hover {
-		text-decoration: underline;
-	}
-}
-
-.kashef-chat-doc-card-more-btn {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	padding: 8px;
-	border-radius: 8px;
-	border: 1px solid var(--border-color);
-	background: transparent;
-	color: var(--text-color);
-	font-size: 12px;
-	cursor: pointer;
-
-	&:hover {
-		background: var(--control-bg);
-	}
-}
-
-// Compact multi-document list -- same bordered-box language as
-// .kashef-chat-doc-card (border/radius/width) so a multi-document reply
-// doesn't look like a completely different kind of thing from a
-// single-document one, just a list of them instead of one full card.
-.kashef-chat-doc-list-card {
-	align-self: flex-start;
-	max-width: 100%;
-	width: 280px;
-	margin-top: 6px;
-	border: 1px solid var(--border-color);
-	background: var(--card-bg, var(--control-bg));
-	border-radius: 10px;
-	overflow: hidden;
-}
-
-.kashef-chat-doc-list-row {
-	border-radius: 0;
-
-	&:not(:last-child) {
-		border-bottom: 1px solid var(--border-color);
-	}
-
-	&.kashef-chat-doc-list-row-active {
-		background: var(--control-bg);
-	}
-}
-
-.kashef-chat-doc-list-row-subtitle {
-	font-size: 11px;
-	color: var(--text-muted);
-}
-
-// The expanded row's own .kashef-chat-doc-card is de-boxed (no border/
-// margin/own background) since it's already sitting inside the list
-// card's own border -- a second nested box would look like a card within
-// a card rather than one continuous panel.
-.kashef-chat-doc-list-expanded {
-	padding: 8px;
-	background: var(--control-bg);
-	border-top: 1px solid var(--border-color);
-
-	.kashef-chat-doc-card {
-		width: 100%;
-		margin-top: 0;
-		padding: 0;
-		border: none;
-		background: transparent;
-	}
 }
 
 // -------------------------------------------------------- attachments (rooms)

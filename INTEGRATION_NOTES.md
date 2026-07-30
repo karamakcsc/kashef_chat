@@ -2303,3 +2303,136 @@ a real nested object, not a string, and is redundant with just calling
 "CORRECT example" already demonstrates) -- reduces how often this
 particular validation error occurs in the first place, on top of ensuring
 it's harmless in the chat when it does.
+
+## Regressions found in actual use: chat document references, multi-doc text dump, run_python_code, action buttons, badge count
+
+Five issues reported from real observed behavior after the previous round
+of fixes -- two were genuine regressions in what had just shipped, one was
+the same underlying prompt bug resurfacing in a spot the earlier fix
+didn't reach, one was a fresh decision reversal based on new evidence, and
+one turned out not to be a bug at all.
+
+### 1. Documents were still stacking -- because "inline" was the wrong call
+
+The previous fix (compact list for 2+ documents, full rich card on tap)
+was built exactly as scoped and confirmed with the user at the time --
+but in actual use, tapping a row still appended a second full card into
+the same scrolling chat thread, which is the identical "everything
+stacked" problem the compact list was supposed to solve, just one level
+deeper. Fixed properly this time: chat document references (one tag or
+several) now **only** ever render a compact, tappable reference row --
+never a full card inline, not even for a single document. Tapping a row
+calls `open_approval_detail(doctype, docname, {from: "chat"})`, the exact
+same full **screen-swap** navigation the Pending Approvals list already
+uses (`show_view("approvals")`), not an in-chat expansion.
+
+This made the entire previous "inline document card" rendering pipeline
+(`render_document_card`, `load_document_card`,
+`render_document_card_summary`, `render_doc_card_map`, `osm_tile_info`,
+`classify_docstatus`, `docstatus_label`, and the accordion-toggle
+`toggle_document_list_row`) genuinely dead code, since the Document
+Viewer screen (`render_approval_detail`) already has its own, separately-
+built rendering for header/fields/map/attachments/actions. Deleted all of
+it rather than leaving it unreferenced, along with its CSS
+(`.kashef-chat-doc-card*` beyond the two classes still shared with the
+compact row, `.kashef-chat-doc-list-expanded`,
+`.kashef-chat-doc-list-row-active`) -- one rendering path for "show me
+this one document," not two doing almost the same thing.
+
+Back-navigation needed a new `state.approvals.entered_from` flag
+(`"list"` vs `"chat"`) because the Document Viewer's own back arrow
+previously always returned to the Pending Approvals list -- correct when
+reached from there, wrong when reached from a chat reference (the user
+never asked to see the Pending Approvals list at all). The generic
+secondary header's own back arrow already went to `"chat"` unconditionally
+for the whole `approvals` view, so only the *inner* per-screen back button
+needed the new conditional.
+
+### 2. Multi-document text dump -- the earlier fix's own example was the cause
+
+Root-caused precisely, not guessed: diffed the live prompt against the
+current file before touching anything, and confirmed the previous
+`MULTIPLE DOCUMENTS AT ONCE` fix (and the `get_list`/`data_query` fixes
+from the same round) were already live -- so this wasn't stale/unrestarted
+code, it was the fix's own wording. That section's "Correct" example
+showed each document prefixed with a bullet + name/number
+(`"• PUR-ORD-0010 <open_document ... />"`) before the tag -- and once the
+tag is stripped for rendering, that bullet-plus-name text is exactly what
+was left over as the reported "• 103 • 102 • 101" dump. The instruction
+was internally consistent with what the model produced; it just
+duplicated what the compact list row already shows once rendered.
+Rewritten so the multi-document case has **no per-item text at all** --
+just the tags themselves, one per line, after a single intro sentence --
+and the original "Example list" bullet-with-label format is now
+explicitly scoped to mentioning *one* document inside otherwise-
+independent prose, not a set.
+
+### 3. `run_python_code` still used for a simple count -- two more layers found, then disabled
+
+Two real causes stacked on top of each other, found in sequence rather
+than assumed:
+
+- `list_documents`'s own return shape (read directly from
+  `frappe_assistant_core/plugins/core/tools/list_documents.py`) already
+  includes a `total_count` field -- a permission-aware `COUNT(name)` query,
+  completely independent of `limit`/how many rows were actually returned.
+  The prompt's own decision rule said "use list_documents for counts" but
+  never explained *how* to get a count out of a tool that fundamentally
+  returns a list of rows, so there was no concrete mechanism steering the
+  model away from `run_python_code` for a pure count question. Added
+  explicit guidance: call with `limit=1`, read `total_count`, never count
+  the rows yourself, never call it twice.
+- Given this is the **second** real occurrence of the model reaching for
+  `run_python_code` on exactly the simple-count case the earlier
+  `get_list` fix was supposed to prevent, `run_python_code` was disabled
+  in `FAC Tool Configuration` (same mechanism as `run_database_query` --
+  `enabled = 0`, tool registry cache refreshed, reconfirmed absent from
+  `fac_bridge.fetch_tools()`'s live output). This reverses the previous
+  round's "keep it enabled, it has a real documented use case" call --
+  that reasoning was a bet that fixing `get_list` would be enough; the
+  bet didn't hold up against a second concrete recurrence, so the
+  documented-use-case argument no longer outweighs the recurring evidence
+  of misuse. `analyze_business_data`/`extract_file_content` (the same
+  plugin's other two tools) remain untouched and enabled -- confirmed via
+  the same live tool-list check.
+
+### 4. Prominent, outcome-colored action button(s)
+
+Replaced the old binary "primary pill vs. muted outline" distinction
+(`APPROVAL_PRIMARY_ACTION_RX`, `.kashef-chat-collab-submit` reused for
+"primary" / `.kashef-chat-approval-action-btn` for everything else) with
+a real 3-way outcome classification, `classify_action_outcome()`: reject-
+like keywords (`reject|deny|declin|cancel|refus`) -> red
+(`--red-500`), approve-like keywords (`approv|accept|confirm|complet|
+submit`) -> green (`--green-600`), anything else (a neutral forward step
+like "Review") -> the accent blue (`--blue-500`) -- the same keyword-
+matching approach already used for the workflow-state banner, applied to
+actions instead of states. Covers both free-text workflow transition
+names and the fixed docstatus action keys (`submit`/`cancel`/`save`/
+`amend`) with the same regex, since those keys already read as ordinary
+words. Buttons are now full-width/bold/prominent
+(`.kashef-chat-approval-action-btn-prominent`, `flex: 1` so multiple
+available actions split the row evenly) rather than a small pill -- the
+primary thing to notice on the screen, matching the request directly.
+Verified against the real Purchase Order transition ("Review", role
+"Accounts Manager") -- classifies to "neutral"/blue, as expected for a
+forward-progression action that isn't itself an approval or rejection.
+
+### 5. The "27" badge -- investigated, found to be accurate, not a bug
+
+Traced precisely rather than assumed fixed: the badge showing an
+"implausibly large" count is the Pending Approvals badge
+(`get_pending_count()`), not Collaborate's (confirmed 0 for all three
+real users at the time of checking). Compared the actual `_list_open_
+actionable_rows()` output against a raw, unfiltered `Workflow Action`
+count for the same user: both were exactly 27, zero duplicate
+`(reference_doctype, reference_name)` pairs, every row a distinct real
+document (a spread of Purchase Orders/Sales Invoices/Journal Entries/Lima
+Documents accumulated across this project's own extensive live testing
+history). This is a genuine, accurate total, not an incrementing-without-
+bound or double-counted client-side artifact -- no code change made here,
+since there was no bug to fix. The display cap (99, `set_badge(...,99)`)
+is working exactly as designed; if a lower visual cap (e.g. "9+", matching
+the launcher badge) is wanted going forward, that's a one-line change, but
+it wasn't made unrequested since the current behavior is correct, not
+broken.

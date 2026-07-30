@@ -188,6 +188,9 @@
 			tab: "Open",
 			current_doctype: null,
 			current_docname: null,
+			// Where the detail screen's own back arrow returns to --
+			// "list" or "chat" (see open_approval_detail).
+			entered_from: "list",
 		},
 	};
 
@@ -2434,10 +2437,16 @@
 		return $row;
 	}
 
-	function open_approval_detail(doctype, docname) {
+	function open_approval_detail(doctype, docname, opts) {
 		state.approvals.screen = "detail";
 		state.approvals.current_doctype = doctype;
 		state.approvals.current_docname = docname;
+		// Where this screen's own back arrow should return to -- "list"
+		// (the Pending Approvals list, the default) when reached from
+		// there or from a notification, "chat" when reached by tapping a
+		// document reference in the chat thread (see
+		// render_approval_detail's back-button handler).
+		state.approvals.entered_from = (opts && opts.from) || "list";
 		show_view("approvals");
 		render_approvals_view();
 	}
@@ -2456,8 +2465,15 @@
 			"</div>"
 		);
 		$bar.find(".kashef-chat-icon-btn").first().on("click", () => {
-			state.approvals.screen = "list";
-			render_approvals_view();
+			// Reached directly from a chat document reference -- back
+			// should return to the chat itself, not to the Pending
+			// Approvals list the user never asked to see.
+			if (state.approvals.entered_from === "chat") {
+				show_view("chat");
+			} else {
+				state.approvals.screen = "list";
+				render_approvals_view();
+			}
 		});
 		$bar.find(".kashef-chat-dm-inbox-title").text(
 			state.approvals.current_doctype + ": " + state.approvals.current_docname
@@ -2476,16 +2492,10 @@
 		open_document_form_url(state.approvals.current_doctype, state.approvals.current_docname);
 	}
 
-	// Keyword match only decides *emphasis* (primary pill vs. plain outline
-	// button) -- every workflow action is equally functional either way,
-	// this just hints which one is the "forward" action at a glance, since
-	// real transition labels vary per site/doctype (there's no single
-	// literal "Approve" to special-case).
-	const APPROVAL_PRIMARY_ACTION_RX = /approv|accept|confirm|submit|complete/i;
-	// Classifies the workflow state banner's color -- same "match on
-	// keyword, since real state names vary per site/doctype" reasoning as
-	// the button emphasis above. Checked in this order (rejected first) so
-	// a state like "Rejected - Approved by manager" -- unlikely, but not
+	// Classifies the workflow state banner's color -- keyword match, since
+	// real state names vary per site/doctype (there's no single literal
+	// "Approved" to special-case). Checked in this order (rejected first)
+	// so a state like "Rejected - Approved by manager" -- unlikely, but not
 	// impossible -- doesn't get miscategorized by the more common word.
 	const APPROVAL_STATE_REJECTED_RX = /reject|denied|refus|declin/i;
 	const APPROVAL_STATE_APPROVED_RX = /approv|complet|closed|paid|accept/i;
@@ -2495,6 +2505,24 @@
 		if (APPROVAL_STATE_REJECTED_RX.test(state)) return "rejected";
 		if (APPROVAL_STATE_APPROVED_RX.test(state)) return "approved";
 		return "pending";
+	}
+
+	// Same reasoning, applied to an action's actual outcome rather than a
+	// document's current state -- an action that moves the document toward
+	// approved/complete gets the green token, one that rejects/cancels gets
+	// red, anything else (a neutral forward step, e.g. "Review") gets the
+	// accent blue. Covers both free-text workflow transition names and the
+	// fixed docstatus action keys ("submit"/"cancel"/"save"/"amend") with
+	// the same regex, since those keys already read as ordinary English
+	// words ("cancel" matches the reject pattern, "submit" matches the
+	// approve pattern, "save"/"amend" fall through to neutral).
+	const APPROVAL_ACTION_REJECT_RX = /reject|deny|declin|cancel|refus/i;
+	const APPROVAL_ACTION_APPROVE_RX = /approv|accept|confirm|complet|submit/i;
+
+	function classify_action_outcome(action) {
+		if (APPROVAL_ACTION_REJECT_RX.test(action || "")) return "reject";
+		if (APPROVAL_ACTION_APPROVE_RX.test(action || "")) return "approve";
+		return "neutral";
 	}
 
 	function load_approval_detail() {
@@ -2532,9 +2560,7 @@
 			});
 	}
 
-	// Shared by the Approvals Document Viewer and the chat's inline document
-	// card (render_document_card) -- plain label/value rows, no special
-	// formatting needed either place.
+	// Used by the Approvals Document Viewer's field list.
 	// Rows go in their own tightly-grouped wrapper (see
 	// .kashef-chat-approval-field-list) rather than directly into
 	// $container, which also holds the state banner/map/attachments --
@@ -2555,8 +2581,8 @@
 		$container.append($list);
 	}
 
-	// Shared by the same two callers -- Signature/base64-image fields as
-	// real <img> elements in a dedicated section, not raw base64 text.
+	// Signature/base64-image fields as real <img> elements in a dedicated
+	// section, not raw base64 text.
 	function append_image_attachments($container, imageFields) {
 		if (!imageFields || !imageFields.length) return;
 		const $section = $('<div class="kashef-chat-approval-attachments"></div>');
@@ -2596,10 +2622,6 @@
 
 		// Geolocation -- a simple OpenStreetMap embed (no API key needed,
 		// unlike Google's static maps) rather than raw GeoJSON or nothing.
-		// (The chat's inline document card renders this differently -- a map
-		// tile image + "Open in Google Maps" link, see render_doc_card_map --
-		// intentionally not unified with this iframe embed, which is specific
-		// to the Approvals Document Viewer's own layout.)
 		(summary.geolocation_fields || []).forEach((geo) => {
 			const $wrap = $('<div class="kashef-chat-approval-map"></div>');
 			$('<div class="kashef-chat-approval-field-label"></div>').text(geo.label).appendTo($wrap);
@@ -2633,6 +2655,11 @@
 	// several different documents at once in the same thread -- none of
 	// them should be able to read or clobber the Approvals screen's own
 	// "current document" state, or each other's.
+	// Prominent, full-width, outcome-colored buttons -- not a quiet
+	// secondary control -- since applying a workflow/docstatus action is
+	// the primary thing to do on this screen. Several available actions
+	// (e.g. both Reject and Approve) sit side by side, each sized/colored
+	// per its own outcome via classify_action_outcome.
 	function render_approval_actions($actions, data, doctype, docname, onDone) {
 		$actions.empty();
 		const items = data.has_workflow ? data.transitions : data.docstatus_actions;
@@ -2646,12 +2673,11 @@
 		}
 
 		items.forEach((item) => {
+			const action = data.has_workflow ? item.action : item.action;
 			const label = data.has_workflow ? item.action : item.label;
-			const isPrimary = data.has_workflow
-				? APPROVAL_PRIMARY_ACTION_RX.test(item.action || "")
-				: item.action === "submit" || item.action === "save";
+			const outcome = classify_action_outcome(action);
 			const $btn = $("<button></button>")
-				.addClass(isPrimary ? "kashef-chat-collab-submit" : "kashef-chat-approval-action-btn")
+				.addClass("kashef-chat-approval-action-btn-prominent kashef-chat-approval-action-btn-" + outcome)
 				.text(label);
 			$btn.on("click", () => {
 				if (data.has_workflow) {
@@ -3392,161 +3418,30 @@
 
 		if (chart) render_chart($container, chart.json);
 
-		// A reply naming several documents at once (e.g. a list_documents
-		// result) gets ONE compact list card instead of a full rich card
-		// (map/signatures/action bar) stacked per document, which becomes
-		// unreadable past a couple of results. The rich card stays reserved
-		// for exactly one document at a time -- reached by tapping a row.
-		if (openDocs.length > 1) {
+		// One or several documents -- always a compact reference row (or
+		// rows), never a full card inline. The full map/signatures/action
+		// bar experience lives only in the real Document Viewer screen,
+		// reached by tapping a row (see render_document_list_card's own
+		// comment for why this covers the single-document case too now).
+		if (openDocs.length) {
 			render_document_list_card($container, openDocs);
-		} else {
-			openDocs.forEach((doc) => render_document_card($container, doc.doctype, doc.docname));
 		}
 	}
 
 	// ------------------------------------------------------ inline document card
 
-	// Renders <open_document> as a real rich card in the chat thread --
-	// mirrors the mobile app's own document card layout -- instead of the
-	// raw tag text or a plain link. Reuses the exact same Pending Approvals
-	// backend endpoints (kashef_chat.api.approvals) the Document Viewer
-	// screen already uses, so field selection/priority, workflow-state
-	// resolution, and action permission-checking all come from one place,
-	// not a second implementation. See DOCSTATUS_ACTION_METHODS,
-	// render_approval_actions, append_field_rows/append_image_attachments,
-	// classify_workflow_state, and APPROVAL_PRIMARY_ACTION_RX above -- all
-	// shared with the Approvals screen.
-	function classify_docstatus(docstatus) {
-		if (docstatus === 1) return "approved";
-		if (docstatus === 2) return "rejected";
-		return "pending";
-	}
-
-	function docstatus_label(docstatus) {
-		return { 0: __("Draft"), 1: __("Submitted"), 2: __("Cancelled") }[docstatus] || "";
-	}
-
-	// Standard slippy-map tile math -- one real OSM tile image (no API key,
-	// unlike Google's static maps) plus the pin's exact pixel position
-	// within it, so a CSS-positioned marker lines up with the real
-	// coordinate rather than just showing "a map somewhere nearby".
-	function osm_tile_info(lat, lng, zoom) {
-		const n = Math.pow(2, zoom);
-		const xExact = ((lng + 180) / 360) * n;
-		const latRad = (lat * Math.PI) / 180;
-		const yExact = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
-		const xtile = Math.floor(xExact);
-		const ytile = Math.floor(yExact);
-		return {
-			url: "https://tile.openstreetmap.org/" + zoom + "/" + xtile + "/" + ytile + ".png",
-			pxX: (xExact - xtile) * 256,
-			pxY: (yExact - ytile) * 256,
-		};
-	}
-
-	function render_doc_card_map($container, geo) {
-		const $wrap = $('<div class="kashef-chat-doc-card-map"></div>');
-		$('<div class="kashef-chat-approval-field-label"></div>').text(geo.label).appendTo($wrap);
-
-		const tile = osm_tile_info(geo.lat, geo.lng, 15);
-		const $tileWrap = $('<div class="kashef-chat-doc-card-map-tile-wrap"></div>');
-		$("<img>").attr("src", tile.url).addClass("kashef-chat-doc-card-map-tile").appendTo($tileWrap);
-		$(frappe.utils.icon("map-pin", "sm"))
-			.addClass("kashef-chat-doc-card-map-pin")
-			.css({ left: tile.pxX + "px", top: tile.pxY + "px" })
-			.appendTo($tileWrap);
-		$wrap.append($tileWrap);
-
-		$("<a>")
-			.addClass("kashef-chat-doc-card-map-link")
-			.attr({ href: "https://www.google.com/maps?q=" + geo.lat + "," + geo.lng, target: "_blank", rel: "noopener" })
-			.text(__("Open in Google Maps"))
-			.appendTo($wrap);
-
-		$container.append($wrap);
-	}
-
-	function render_document_card_summary($header, $fields, $extra, summary) {
-		const category = summary.workflow_state ? classify_workflow_state(summary.workflow_state) : classify_docstatus(summary.docstatus);
-		const statusText = summary.workflow_state || docstatus_label(summary.docstatus);
-		$header
-			.find(".kashef-chat-doc-card-status")
-			.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category)
-			.text(statusText);
-
-		// Only the doctype's own curated fields -- no Owner/Last-updated
-		// framework metadata rows (explicitly excluded, not merely
-		// forgotten: this is a document summary, not an audit trail).
-		$fields.empty();
-		append_field_rows($fields, summary.fields || []);
-
-		$extra.empty();
-		(summary.geolocation_fields || []).forEach((geo) => render_doc_card_map($extra, geo));
-		append_image_attachments($extra, summary.image_fields);
-	}
-
-	function load_document_card(doctype, docname, $header, $fields, $extra, $actions) {
-		$fields.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
-		$extra.empty();
-		$actions.empty();
-
-		frappe
-			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
-			.then((r) => render_document_card_summary($header, $fields, $extra, r.message || {}));
-
-		frappe
-			.call({ method: "kashef_chat.api.approvals.get_document_actions", args: { doctype, docname } })
-			.then((r) => {
-				render_approval_actions($actions, r.message || {}, doctype, docname, (info) => {
-					if (info && info.action === "amend" && info.new_docname) {
-						$header.find(".kashef-chat-doc-card-title").text(info.new_docname);
-						load_document_card(doctype, info.new_docname, $header, $fields, $extra, $actions);
-					} else {
-						load_document_card(doctype, docname, $header, $fields, $extra, $actions);
-					}
-				});
-			});
-	}
-
-	function render_document_card($container, doctype, docname) {
-		const $card = $('<div class="kashef-chat-doc-card"></div>');
-		const $header = $(
-			'<div class="kashef-chat-doc-card-header">' +
-				'<div class="kashef-chat-doc-card-icon"></div>' +
-				'<div class="kashef-chat-doc-card-title-wrap">' +
-					'<div class="kashef-chat-doc-card-title"></div>' +
-					'<div class="kashef-chat-doc-card-subtitle"></div>' +
-				"</div>" +
-				'<span class="kashef-chat-doc-card-status"></span>' +
-			"</div>"
-		);
-		$header.find(".kashef-chat-doc-card-icon").html(frappe.utils.icon("file-text", "sm"));
-		$header.find(".kashef-chat-doc-card-title").text(docname);
-		$header.find(".kashef-chat-doc-card-subtitle").text(doctype);
-
-		const $detailsTitle = $('<div class="kashef-chat-doc-card-section-title"></div>').text(__("Document Details"));
-		const $fields = $('<div class="kashef-chat-doc-card-fields"></div>');
-		const $extra = $('<div class="kashef-chat-doc-card-extra"></div>');
-		const $actions = $('<div class="kashef-chat-approval-actions"></div>');
-		const $moreBtn = $('<button class="kashef-chat-doc-card-more-btn"></button>')
-			.append(frappe.utils.icon("external-link", "sm", "", "", "current-color", true))
-			.append($("<span></span>").text(__("More details")));
-		$moreBtn.on("click", () => open_document_form_url(doctype, docname));
-
-		$card.append($header, $detailsTitle, $fields, $extra, $actions, $moreBtn);
-		$container.append($card);
-
-		load_document_card(doctype, docname, $header, $fields, $extra, $actions);
-	}
-
-	// Compact multi-document list -- one row per document (icon, name,
-	// doctype, status pill), reusing the same .kashef-chat-history-row
-	// shape as History/Approvals rows rather than a new list style. Tapping
-	// a row expands the exact same render_document_card() used for the
-	// single-document case directly beneath it, accordion-style (only one
-	// row expanded at a time per list), so the full map/signatures/action
-	// bar experience stays reserved for one document at a time even when
-	// several are mentioned together.
+	// Document references in chat (whether one <open_document> tag or
+	// several) render ONLY a compact reference row -- never the full
+	// map/signatures/action-bar card inline. Tapping a row navigates to the
+	// exact same Document Viewer screen the Pending Approvals list already
+	// uses (open_approval_detail/render_approval_detail, a full screen-swap
+	// via show_view -- see build_panel()'s SECONDARY_VIEWS wiring), instead
+	// of expanding a second card in place. This used to render a full rich
+	// card directly in the chat bubble; that path is gone entirely now,
+	// not just for the multi-document case -- rendering it inline was the
+	// actual bug (documents "stacking" in the chat scroll), and a single
+	// document doing the same thing inline was just a smaller version of
+	// the identical problem, not a different, acceptable case.
 	function render_document_list_card($container, docs) {
 		const $card = $('<div class="kashef-chat-doc-list-card"></div>');
 		docs.forEach((doc) => $card.append(build_document_list_row(doc.doctype, doc.docname)));
@@ -3562,43 +3457,24 @@
 		const $status = $('<span class="kashef-chat-doc-card-status"></span>');
 		$row.append($icon, $main, $status);
 
-		$row.on("click", () => toggle_document_list_row($row, doctype, docname));
+		$row.on("click", () => open_approval_detail(doctype, docname, { from: "chat" }));
 
 		frappe
 			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
 			.then((r) => {
 				const summary = r.message || {};
-				const category = summary.workflow_state
-					? classify_workflow_state(summary.workflow_state)
-					: classify_docstatus(summary.docstatus);
-				const statusText = summary.workflow_state || docstatus_label(summary.docstatus);
-				$status.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category).text(statusText);
+				if (!summary.workflow_state) {
+					$status.remove();
+					return;
+				}
+				const category = classify_workflow_state(summary.workflow_state);
+				$status
+					.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category)
+					.text(summary.workflow_state);
 			})
 			.catch(() => $status.remove());
 
 		return $row;
-	}
-
-	function toggle_document_list_row($row, doctype, docname) {
-		const $existing = $row.next(".kashef-chat-doc-list-expanded");
-		if ($existing.length) {
-			$existing.remove();
-			$row.removeClass("kashef-chat-doc-list-row-active");
-			return;
-		}
-
-		// Single-open accordion -- collapse whichever other row in this
-		// same list card was expanded, rather than letting several full
-		// cards stack up again (the exact problem this feature exists to
-		// avoid).
-		const $card = $row.closest(".kashef-chat-doc-list-card");
-		$card.find(".kashef-chat-doc-list-expanded").remove();
-		$card.find(".kashef-chat-doc-list-row").removeClass("kashef-chat-doc-list-row-active");
-
-		$row.addClass("kashef-chat-doc-list-row-active");
-		const $expanded = $('<div class="kashef-chat-doc-list-expanded"></div>');
-		$row.after($expanded);
-		render_document_card($expanded, doctype, docname);
 	}
 
 	function render_text_segment($container, text) {
@@ -3626,8 +3502,8 @@
 		if (!text) return;
 
 		// open_document tags are handled entirely upstream now (extracted and
-		// stripped in render_rich_content, rendered as a rich card rather than
-		// an inline link -- see render_document_card) -- this only ever sees
+		// stripped in render_rich_content, rendered as a compact reference
+		// row -- see render_document_list_card) -- this only ever sees
 		// **bold** spans by the time it runs. Still built from text nodes /
 		// .text(), never raw HTML, so this stays safe against injection
 		// regardless of what the LLM's reply contains.
