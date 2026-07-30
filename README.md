@@ -213,6 +213,19 @@ fixed along the way (every custom `has_permission` hook in
 `collaborate/permissions.py` was silently receiving the wrong keyword
 argument for which permission was actually being checked).
 
+A second round closed the same ownership gap for Department Requests
+(only the person who raised one can edit/delete it now, not just anyone
+in the target department) and locked the legacy, superseded `Kashef Chat
+Direct Message` doctype to read-only (old threads stay viewable; nothing
+new can be created or edited through it). It also confirmed, without
+changing anything, that "delete your own message/room-membership row"
+(round 1) and "delete your own department request" aren't actually
+reachable by a normal user today — the DocType-level permission grant for
+role `All` never included `delete` on any of these three doctypes, only
+`System Manager`'s does. That's a functionality gap, not a security bug,
+and whether to grant it is a product decision left for `INTEGRATION_NOTES.md`
+to flag rather than a change made silently.
+
 ### Contributing
 
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:

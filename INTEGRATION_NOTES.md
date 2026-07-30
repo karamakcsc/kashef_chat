@@ -3036,3 +3036,100 @@ allowlist; the full write/delete/read/admin-override matrix for Fix 4
 update attempt; pinned versions cross-checked against `pip show`; all
 touched modules import cleanly and the live system prompt renders through
 the real `_render_system_prompt()` path with both new rules present.
+
+## Security hardening, round 2 -- Department Request ownership, legacy DM lockdown, and a discovered scope-out gap
+
+Same defensive-only scope as round 1. Two code fixes plus one
+verification-only item that surfaced a pre-existing, out-of-scope gap
+worth recording rather than silently fixing.
+
+1. **Department Request write/delete scoped to the actual requester.**
+   `department_request_has_permission()` had the exact same gap round 1
+   closed for messages/room-members: any user in the target department
+   (`resolve_department_users(doc.department)`) could write/delete a
+   request they didn't raise, not just read it. Added the same `ptype in
+   ("write", "delete"): return doc.raised_by == user` branch, read
+   unchanged.
+
+   Verified with a disposable Department + two disposable Employee-linked
+   users in it: the non-requester is blocked from editing/deleting a
+   colleague's request but can still read it; the actual requester can
+   still edit their own request normally. One real gotcha hit while
+   building this test: `frappe.set_user()` does *not* normalize
+   case -- creating a test user with a capital letter in the email
+   (`...deptA@example.com`) while `Kashef Chat Department Request.raised_by`
+   stores whatever case `frappe.session.user` actually was at insert time
+   (here, already-lowercased by User doctype's own normalization) produced
+   a spurious mismatch that looked exactly like a permission bug until
+   traced back to the test's own casing, not the fix. Recreating the test
+   user with a lowercase email up front resolved it. Worth remembering for
+   any future test that creates its own throwaway User accounts.
+
+2. **Legacy `Kashef Chat Direct Message` doctype locked to read-only.**
+   Superseded entirely by the room-based model (no code writes to it), but
+   still had `create`/`write` granted to role `All` at both layers this
+   file uses. Removed `create`/`write` from the `All` permission entry in
+   the DocType JSON (kept `read`, so old rows some admin might still
+   reference stay viewable) and added a matching defense-in-depth branch
+   to `direct_message_has_permission()`:
+   `if ptype in ("write", "delete", "create"): return False` (before the
+   unchanged `sender == user or recipient == user` read check) -- applying
+   both layers together rather than picking one, consistent with this
+   file's own established "grant broadly at the DocType level, narrow
+   per-row here" pattern, just inverted to "deny broadly, no per-row
+   exception" for a doctype nothing should be writing to anymore.
+
+   `bench --site poc.kcsc.com.jo migrate` was run (a DocType JSON changed)
+   and the resulting `DocPerm` rows were checked directly: `All` now shows
+   `create=0, write=0, delete=0, read=1`, `System Manager` unchanged.
+   Verified with a historical row inserted the way an old, pre-lockdown
+   record would look (`ignore_permissions`, mirroring real pre-existing
+   data): a normal user can still read it as sender or recipient, but
+   creating a brand-new row via `frappe.client.insert` and editing the
+   historical row via the normal ORM path are both now rejected with
+   `PermissionError`.
+
+3. **Fix 3 (verification only, confirmed, no permission grant changed).**
+   Inspected both `Kashef Chat Message` and `Kashef Chat Room Member`
+   DocType JSONs: neither grants `delete: 1` to role `All`, only to
+   `System Manager`. Frappe requires both the DocType-level grant *and*
+   the custom `has_permission` hook to pass -- confirmed functionally, not
+   just by reading JSON, using a disposable non-System-Manager test user
+   (this POC site's only *real* enabled users all happen to carry System
+   Manager, same caveat as round 1's Fix 4 verification) who owned a
+   `Kashef Chat Message`: `frappe.client.delete` (the same path the Desk
+   UI's generic delete action and any REST `DELETE` call use) raised
+   `PermissionError`, and `frappe.has_permission(..., "delete", ...)`
+   (the full stack) returned `False` even though
+   `message_has_permission(doc, ptype="delete")` alone returns `True` for
+   the actual owner. Repeated the same functional check for `Kashef Chat
+   Room Member` with the same result. **Conclusion: round 1's "delete
+   your own message/membership row" branch is currently unreachable dead
+   code for any non-System-Manager user** -- a functionality gap, not a
+   security bug (nothing is *more* open than intended; a capability many
+   might assume exists simply doesn't). No DocType permission grant was
+   changed, per the explicit instruction to treat this as a product
+   decision pending an explicit go-ahead.
+
+   **Incidental finding while verifying Fix 1**: `Kashef Chat Department
+   Request` has the exact same gap -- `delete: 1` is granted only to
+   `System Manager`, not `All`, so even the *actual requester* cannot
+   delete their own request today (edit works correctly end-to-end, since
+   `write` *is* granted to `All` at the DocType level; delete does not).
+   This surfaced only because the round-2 verification script initially
+   expected the requester's own delete to succeed and it didn't -- traced
+   back to the same DocType-level-grant-missing pattern Fix 3 describes,
+   for a third doctype, not a regression from this pass's own change (this
+   doctype's JSON has never been touched by either security pass -- `git
+   log` on it shows only its original creation commit). Flagged here for
+   the same reason as Fix 3's own finding: granting `delete: 1` to `All`
+   is a capability decision, not a hardening fix, and is left for an
+   explicit go-ahead.
+
+**Verification, in full**: department-request ownership matrix
+(non-requester blocked from write/delete, read unchanged, requester
+unaffected) with disposable Department/Employee/User records, fully
+cleaned up; legacy DM creation-blocked + historical-read-preserved with a
+disposable historical row and two disposable users, fully cleaned up;
+`bench migrate` completed cleanly and `DocPerm` rows confirmed directly;
+Fix 3's functional delete check repeated for both doctypes it named.

@@ -41,6 +41,16 @@ def direct_message_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
+	# This doctype is superseded by the room-based model (see this module's
+	# docstring) -- no current code path writes to it, so it should no
+	# longer accept new writes/creates/deletes from anyone but a System
+	# Manager, even though the DocType-level grant for role "All" was also
+	# tightened to read-only. Kept as a second layer here rather than
+	# relying on the DocType permission alone, matching this file's own
+	# established two-hook pattern. Historical read access (sender/
+	# recipient of an old thread) is unchanged.
+	if ptype in ("write", "delete", "create"):
+		return False
 	return user in (doc.sender, doc.recipient)
 
 
@@ -64,6 +74,12 @@ def department_request_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
+	# Any user in the target department may READ a request addressed to
+	# their department (existing design, unchanged below) -- but only the
+	# person who actually raised it may WRITE/DELETE it, e.g. a colleague
+	# in the same department editing/removing someone else's request.
+	if ptype in ("write", "delete"):
+		return doc.raised_by == user
 	if doc.raised_by == user:
 		return True
 	return user in resolve_department_users(doc.department)
