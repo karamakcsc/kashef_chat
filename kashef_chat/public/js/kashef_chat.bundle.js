@@ -15,25 +15,19 @@
 	// chart colors stay consistent.
 	const CHART_PALETTE = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4"];
 
-	const SUGGESTIONS = [
-		__("How many open purchase orders do I have?"),
-		__("Summarize this month's sales"),
-		__("Create a new supplier"),
-	];
-
 	// Ported verbatim from the kashef mobile app's _buildWelcomeMessage() /
 	// app_localizations.dart (greetingMorning/Afternoon/Evening, assistantIntro,
-	// assistantModulesTitle, assistantModules, assistantHelpQuestion) so both
-	// clients greet the user identically.
+	// assistantHelpQuestion) so both clients greet the user identically. The
+	// mobile app's assistantModulesTitle/assistantModules lines are NOT ported
+	// here -- on this client the module list is a real interactive chip row
+	// (see MODULES below), not plain text, so there's no title/line text left
+	// to keep in sync with the mobile wording.
 	const WELCOME_STRINGS = {
 		en: {
 			greetingMorning: "Good morning 🌅",
 			greetingAfternoon: "Good afternoon 🌞",
 			greetingEvening: "Good evening 🌙",
 			intro: "I'm **Kashef** — your intelligent assistant for ERPNext.",
-			modulesTitle: "I cover all system modules:",
-			modulesLine1: "🛒 Purchasing · 💰 Accounting · 👥 Human Resources",
-			modulesLine2: "📦 Inventory · 🏭 Manufacturing · 📊 Sales",
 			helpQuestion: "How can I help you today?",
 		},
 		ar: {
@@ -41,27 +35,75 @@
 			greetingAfternoon: "مساء الخير 🌞",
 			greetingEvening: "مساء النور 🌙",
 			intro: "أنا **كاشف** — مساعدك الذكي المتكامل لنظام ERPNext.",
-			modulesTitle: "أغطي جميع موديولات النظام:",
-			modulesLine1: "🛒 المشتريات · 💰 المحاسبة · 👥 الموارد البشرية",
-			modulesLine2: "📦 المخزون · 🏭 التصنيع · 📊 المبيعات",
 			helpQuestion: "تفضّل، بماذا أستطيع مساعدتك اليوم؟",
 		},
 	};
+
+	// Replaces the old plain-text module mentions (which used colorful emoji)
+	// with a real interactive chip row -- clicking one fills the composer with
+	// a starter question for that module rather than sending anything, so the
+	// user still reviews and sends it themselves. Icon names are Desk's own
+	// line-icon set (apps/frappe/frappe/public/icons/lucide/icons.svg).
+	const MODULES = [
+		{
+			icon: "shopping-cart",
+			label: { en: "Purchasing", ar: "المشتريات" },
+			starter: {
+				en: "How many open purchase orders do I have?",
+				ar: "كم عدد أوامر الشراء المفتوحة لدي؟",
+			},
+		},
+		{
+			icon: "dollar-sign",
+			label: { en: "Accounting", ar: "المحاسبة" },
+			starter: {
+				en: "What's our outstanding receivables total?",
+				ar: "ما هو إجمالي الذمم المدينة المستحقة؟",
+			},
+		},
+		{
+			icon: "users",
+			label: { en: "Human Resources", ar: "الموارد البشرية" },
+			starter: {
+				en: "How many employees are on leave today?",
+				ar: "كم عدد الموظفين في إجازة اليوم؟",
+			},
+		},
+		{
+			icon: "package",
+			label: { en: "Inventory", ar: "المخزون" },
+			starter: {
+				en: "Which items are low in stock?",
+				ar: "ما هي الأصناف التي مخزونها منخفض؟",
+			},
+		},
+		{
+			icon: "factory",
+			label: { en: "Manufacturing", ar: "التصنيع" },
+			starter: {
+				en: "What work orders are currently in progress?",
+				ar: "ما هي أوامر التصنيع الجارية حالياً؟",
+			},
+		},
+		{
+			icon: "trending-up",
+			label: { en: "Sales", ar: "المبيعات" },
+			starter: {
+				en: "Summarize this month's sales",
+				ar: "لخّص مبيعات هذا الشهر",
+			},
+		},
+	];
 
 	function welcome_language() {
 		return frappe.boot && frappe.boot.lang === "ar" ? "ar" : "en";
 	}
 
-	function build_welcome_message() {
+	function build_greeting_intro() {
 		const s = WELCOME_STRINGS[welcome_language()];
 		const hour = new Date().getHours();
 		const greeting = hour < 12 ? s.greetingMorning : hour < 17 ? s.greetingAfternoon : s.greetingEvening;
-		// Mirrors the mobile app's exact join: blank line between greeting /
-		// intro / modules-block / help-question, but a single newline between
-		// the modules title and its two list lines (not a blank line).
-		return [greeting, s.intro, `${s.modulesTitle}\n${s.modulesLine1}\n${s.modulesLine2}`, s.helpQuestion].join(
-			"\n\n"
-		);
+		return [greeting, s.intro].join("\n\n");
 	}
 
 	let state = {
@@ -123,13 +165,25 @@
 			shared_view_message: null,
 			dept_screen: "list",
 		},
+		// Pending Approvals / Document Viewer -- a generic inbox over Frappe's
+		// own Workflow engine, unrelated to the AI assistant/Collaborate.
+		// screen is "list" (Pending/Approved tabs) or "detail" (one document +
+		// its available workflow transitions); tab is the Workflow Action
+		// status the list screen is currently showing ("Open"/"Completed" --
+		// the real field values, not separately-invented labels).
+		approvals: {
+			screen: "list",
+			tab: "Open",
+			current_doctype: null,
+			current_docname: null,
+		},
 	};
 
 	let $launcher, $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
 	let $historyView, $historyList, $historySearchInput;
 	let $sendBtn, $activeTyping;
 	let $micBtn, $voicePanel;
-	let $collabMenu, $roomsView, $shareView, $deptView, $sharedView;
+	let $collabMenu, $roomsView, $shareView, $deptView, $sharedView, $approvalsView;
 	let highlightTimeout;
 
 	function init() {
@@ -181,13 +235,16 @@
 				'<span class="kashef-chat-launcher-ring" aria-hidden="true"></span>' +
 				'<button class="kashef-chat-button" type="button" title="' + __("Chat with assistant") + '">' +
 					// Chat-bubble-with-bot-antenna icon (message-chatbot style) --
-					// signals "AI chat", not a generic message icon.
-					'<svg class="kashef-chat-button-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
-						'<path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>' +
-						'<circle cx="9.5" cy="9.3" r="1" fill="currentColor"/>' +
-						'<circle cx="14.5" cy="9.3" r="1" fill="currentColor"/>' +
-						'<path d="M12 2v2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
-						'<circle cx="12" cy="1.6" r="1" fill="currentColor"/>' +
+					// signals "AI chat", not a generic message icon. Stroke weight
+					// (1.5, round caps/joins) matches Desk's own line-icon set
+					// (see apps/frappe/frappe/public/scss/common/icons.scss's
+					// ".icon" rule) rather than a foreign icon style.
+					'<svg class="kashef-chat-button-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">' +
+						'<path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4 3v-3H5a1 1 0 0 1-1-1V5Z"/>' +
+						'<circle cx="9.5" cy="9.3" r="0.9" fill="currentColor" stroke="none"/>' +
+						'<circle cx="14.5" cy="9.3" r="0.9" fill="currentColor" stroke="none"/>' +
+						'<path d="M12 2v2"/>' +
+						'<circle cx="12" cy="1.6" r="0.9" fill="currentColor" stroke="none"/>' +
 					"</svg>" +
 					// Sparkle badge -- signals "AI-powered" rather than a plain chat button.
 					// Bottom-right so the top-right corner stays free for the
@@ -240,7 +297,22 @@
 					'<button class="kashef-chat-icon-btn btn-history" title="' + __("Previous chats") + '">🕐</button>' +
 					'<button class="kashef-chat-icon-btn btn-new-chat" title="' + __("New chat") + '">✚</button>' +
 					'<button class="kashef-chat-icon-btn btn-collaborate" title="' + __("Collaborate") + '">' +
-						'<span class="kashef-chat-collab-icon">👥</span>' +
+						// A real Desk icon (not a color emoji glyph -- the previous
+						// 👥 rendered as a fixed purple silhouette in most emoji
+						// fonts and couldn't pick up the button's own gray/hover
+						// color like the history/new-chat/close icons do).
+						// "current-color" is the actual class Desk's own toolbar
+						// icons use to make an SVG icon follow currentColor
+						// instead of the global --icon-stroke token.
+						'<span class="kashef-chat-collab-icon">' +
+							frappe.utils.icon("users", "sm", "", "", "current-color", true) +
+						"</span>" +
+						'<span class="kashef-chat-collab-badge" style="display:none;"></span>' +
+					"</button>" +
+					'<button class="kashef-chat-icon-btn btn-approvals" title="' + __("Pending Approvals") + '">' +
+						'<span class="kashef-chat-approvals-icon">' +
+							frappe.utils.icon("list-checks", "sm", "", "", "current-color", true) +
+						"</span>" +
 						'<span class="kashef-chat-collab-badge" style="display:none;"></span>' +
 					"</button>" +
 					'<button class="kashef-chat-icon-btn btn-close-chat" title="' + __("Close") + '">✕</button>' +
@@ -271,6 +343,7 @@
 				'<div class="kashef-chat-collab-share" style="display:none;"></div>' +
 				'<div class="kashef-chat-collab-dept" style="display:none;"></div>' +
 				'<div class="kashef-chat-collab-shared-view" style="display:none;"></div>' +
+				'<div class="kashef-chat-collab-approvals" style="display:none;"></div>' +
 				'<div class="kashef-chat-attachment-tray"></div>' +
 				'<div class="kashef-chat-footer">' +
 					'<select class="kashef-chat-provider-select" style="display:none;"></select>' +
@@ -304,6 +377,7 @@
 		$shareView = $p.find(".kashef-chat-collab-share");
 		$deptView = $p.find(".kashef-chat-collab-dept");
 		$sharedView = $p.find(".kashef-chat-collab-shared-view");
+		$approvalsView = $p.find(".kashef-chat-collab-approvals");
 		$sendBtn = $p.find(".kashef-chat-send-btn");
 		$micBtn = $p.find(".btn-mic");
 		$voicePanel = $p.find(".kashef-chat-voice-panel");
@@ -326,6 +400,7 @@
 		$p.find(".btn-history").on("click", open_history_view);
 		$p.find(".btn-back-to-chat").on("click", () => show_view("chat"));
 		$p.find(".btn-collaborate").on("click", open_collaborate_menu);
+		$p.find(".btn-approvals").on("click", open_approvals_view);
 		$p.find(".btn-back-secondary").on("click", () => {
 			const target = SECONDARY_VIEWS[state.view];
 			const back = target ? target.back : "chat";
@@ -416,6 +491,13 @@
 		share: { title: () => __("Share this conversation"), back: "collaborate" },
 		"department-request": { title: () => __("Send request to a department"), back: "collaborate" },
 		"shared-conversation": { title: () => __("Shared conversation"), back: "chats" },
+		approvals: {
+			title: () =>
+				state.approvals.screen === "detail"
+					? state.approvals.current_doctype + ": " + state.approvals.current_docname
+					: __("Pending Approvals"),
+			back: "chat",
+		},
 	};
 
 	function show_view(view) {
@@ -437,6 +519,7 @@
 		$shareView.toggle(view === "share");
 		$deptView.toggle(view === "department-request");
 		$sharedView.toggle(view === "shared-conversation");
+		$approvalsView.toggle(view === "approvals");
 
 		$panel.find(".kashef-chat-footer").toggle(view === "chat");
 		$attachmentTray.toggle(view === "chat");
@@ -580,23 +663,39 @@
 
 	function render_welcome_state() {
 		$thread.empty();
+		const lang = welcome_language();
+		const dir = lang === "ar" ? "rtl" : "ltr";
 		const $welcome = $(
 			'<div class="kashef-chat-welcome">' +
-				'<div class="kashef-chat-welcome-icon">✨</div>' +
+				'<div class="kashef-chat-welcome-icon"></div>' +
 				'<div class="kashef-chat-welcome-message"></div>' +
-				'<div class="kashef-chat-suggestions"></div>' +
+				'<div class="kashef-chat-welcome-modules"></div>' +
+				'<div class="kashef-chat-welcome-question"></div>' +
 			"</div>"
 		);
+		$welcome.find(".kashef-chat-welcome-icon").html(frappe.utils.icon("sparkles", "xl"));
+
 		const $message = $welcome.find(".kashef-chat-welcome-message");
-		$message.attr("dir", welcome_language() === "ar" ? "rtl" : "ltr");
-		render_text_segment($message, build_welcome_message());
-		const $chips = $welcome.find(".kashef-chat-suggestions");
-		SUGGESTIONS.forEach((text) => {
-			$("<button>").addClass("kashef-chat-suggestion-chip").text(text).on("click", () => {
-				$textarea.val(text).trigger("focus");
-				auto_grow_textarea();
-			}).appendTo($chips);
+		$message.attr("dir", dir);
+		render_text_segment($message, build_greeting_intro());
+
+		const $modules = $welcome.find(".kashef-chat-welcome-modules");
+		MODULES.forEach((mod) => {
+			$("<button>")
+				.addClass("kashef-chat-welcome-module-chip")
+				.append(frappe.utils.icon(mod.icon, "sm"))
+				.append($("<span>").text(mod.label[lang]))
+				.on("click", () => {
+					$textarea.val(mod.starter[lang]).trigger("focus");
+					auto_grow_textarea();
+				})
+				.appendTo($modules);
 		});
+
+		const $question = $welcome.find(".kashef-chat-welcome-question");
+		$question.attr("dir", dir);
+		render_text_segment($question, WELCOME_STRINGS[lang].helpQuestion);
+
 		$thread.append($welcome);
 	}
 
@@ -1015,6 +1114,7 @@
 
 	function init_collaborate() {
 		refresh_unread_badge();
+		refresh_approvals_badge();
 		check_new_department_requests(); // establishes the baseline count, no sound on this first call
 		frappe
 			.call({ method: "kashef_chat.api.collaborate.get_collab_permissions" })
@@ -1057,8 +1157,16 @@
 	function refresh_unread_badge() {
 		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_count" }).then((r) => {
 			const n = r.message || 0;
-			set_badge($panel.find(".kashef-chat-collab-badge"), n, 99);
+			// Scoped to .btn-collaborate specifically -- .btn-approvals has its
+			// own, unrelated badge using the same CSS class (same red-pill look).
+			set_badge($panel.find(".btn-collaborate .kashef-chat-collab-badge"), n, 99);
 			set_badge($launcher.find(".kashef-chat-launcher-unread-badge"), n, 9);
+		});
+	}
+
+	function refresh_approvals_badge() {
+		frappe.call({ method: "kashef_chat.api.approvals.get_pending_count" }).then((r) => {
+			set_badge($panel.find(".btn-approvals .kashef-chat-collab-badge"), r.message || 0, 99);
 		});
 	}
 
@@ -1125,11 +1233,16 @@
 		// badge_key matches a key in get_unread_counts_breakdown()'s response
 		// -- refresh_collaborate_menu_badges() below fills these in without
 		// needing to rebuild the rows themselves.
+		// Real Desk line icons, not emoji -- each color emoji glyph (💬/📤/💼)
+		// carries its own fixed, unrelated color (purple/blue/navy), which is
+		// exactly why the rows looked inconsistent. All three now share one
+		// squircle chip (see .kashef-chat-collab-row-icon) and only the glyph
+		// itself varies.
 		const rows = [
-			{ icon: "💬", label: __("Chats"), open: open_chats_view, badge_key: "rooms" },
-			{ icon: "📤", label: __("Share this conversation"), open: open_share_view, badge_key: "share" },
+			{ icon: "message-circle", label: __("Chats"), open: open_chats_view, badge_key: "rooms" },
+			{ icon: "share-2", label: __("Share this conversation"), open: open_share_view, badge_key: "share" },
 			{
-				icon: "💼",
+				icon: "briefcase",
 				label: __("Send request to a department"),
 				open: open_department_view,
 				badge_key: "department_request",
@@ -1144,7 +1257,7 @@
 					'<span class="kashef-chat-collab-row-arrow">›</span>' +
 				"</div>"
 			).attr("data-badge-key", row.badge_key);
-			$row.find(".kashef-chat-collab-row-icon").text(row.icon);
+			$row.find(".kashef-chat-collab-row-icon").html(frappe.utils.icon(row.icon, "sm"));
 			$row.find(".kashef-chat-collab-row-label").text(row.label);
 			$row.on("click", row.open);
 			$collabMenu.append($row);
@@ -2210,6 +2323,223 @@
 				)
 			);
 		}
+	}
+
+	// ------------------------------------------------------------- approvals
+
+	// Generic Frappe-workflow inbox -- entirely separate from the AI
+	// assistant/Collaborate rooms above; see kashef_chat/api/approvals.py's
+	// module docstring for why this reuses Frappe's own Workflow/Workflow
+	// Action primitives directly instead of the OCR/FAC mechanism the
+	// mobile app's document viewer also has. Two screens, same "list"/
+	// "detail" shape as Chats: list = Pending/Approved tabs over Workflow
+	// Action rows, detail = one document's read-only summary + whatever
+	// workflow transitions are available to the current user.
+	function open_approvals_view() {
+		show_view("approvals");
+		state.approvals.screen = "list";
+		render_approvals_view();
+	}
+
+	function render_approvals_view() {
+		$approvalsView.empty();
+		if (state.approvals.screen === "detail") {
+			render_approval_detail();
+		} else {
+			render_approvals_list();
+		}
+	}
+
+	function render_approvals_list() {
+		const $tabs = $('<div class="kashef-chat-room-tabs"></div>');
+		const TAB_LABELS = { Open: __("Pending"), Completed: __("Approved") };
+		Object.keys(TAB_LABELS).forEach((tab) => {
+			const $tab = $('<button type="button" class="kashef-chat-room-tab"></button>').text(TAB_LABELS[tab]);
+			if (state.approvals.tab === tab) $tab.addClass("kashef-chat-active");
+			$tab.on("click", () => {
+				state.approvals.tab = tab;
+				render_approvals_list();
+			});
+			$tabs.append($tab);
+		});
+		$approvalsView.append($tabs);
+
+		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($approvalsView);
+		$list.append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+
+		const tab = state.approvals.tab;
+		frappe.call({ method: "kashef_chat.api.approvals.list_approvals", args: { status: tab } }).then((r) => {
+			// Bail if the user navigated away while this was in flight.
+			if (state.view !== "approvals" || state.approvals.screen !== "list" || state.approvals.tab !== tab) return;
+			render_approvals_list_rows($list, r.message || []);
+		});
+	}
+
+	function render_approvals_list_rows($list, items) {
+		$list.empty();
+
+		if (!items.length) {
+			$list.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(
+					state.approvals.tab === "Open" ? __("No pending approvals.") : __("Nothing approved yet.")
+				)
+			);
+			return;
+		}
+
+		items.forEach((item) => $list.append(build_approval_row(item)));
+	}
+
+	function build_approval_row(item) {
+		const $row = $('<div class="kashef-chat-history-row"></div>');
+
+		const $icon = $('<div class="kashef-chat-collab-row-icon"></div>').html(frappe.utils.icon("file-text", "sm"));
+		const $main = $('<div class="kashef-chat-history-row-main"></div>');
+		const $nameRow = $('<div class="kashef-chat-dm-inbox-name-row"></div>');
+		$('<span class="kashef-chat-history-row-title"></span>')
+			.text(item.reference_doctype + ": " + item.reference_name)
+			.appendTo($nameRow);
+		if (item.workflow_state) {
+			$('<span class="kashef-chat-approvals-state-chip"></span>').text(item.workflow_state).appendTo($nameRow);
+		}
+		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
+			frappe.datetime.comment_when(item.status === "Open" ? item.creation : item.modified)
+		);
+		$main.append($nameRow, $time);
+		$row.append($icon, $main);
+
+		$row.on("click", () => open_approval_detail(item.reference_doctype, item.reference_name));
+
+		return $row;
+	}
+
+	function open_approval_detail(doctype, docname) {
+		state.approvals.screen = "detail";
+		state.approvals.current_doctype = doctype;
+		state.approvals.current_docname = docname;
+		show_view("approvals");
+		render_approvals_view();
+	}
+
+	function render_approval_detail() {
+		const $bar = $(
+			'<div class="kashef-chat-dm-inbox-bar">' +
+				'<button class="kashef-chat-icon-btn" title="' + __("Back") + '">←</button>' +
+				'<div class="kashef-chat-dm-inbox-title"></div>' +
+				'<button class="kashef-chat-icon-btn kashef-chat-approval-more-btn" title="' + __("More details") + '">' +
+					frappe.utils.icon("external-link", "sm", "", "", "current-color", true) +
+				"</button>" +
+				'<button class="kashef-chat-icon-btn kashef-chat-approval-refresh-btn" title="' + __("Refresh") + '">' +
+					frappe.utils.icon("refresh-cw", "sm", "", "", "current-color", true) +
+				"</button>" +
+			"</div>"
+		);
+		$bar.find(".kashef-chat-icon-btn").first().on("click", () => {
+			state.approvals.screen = "list";
+			render_approvals_view();
+		});
+		$bar.find(".kashef-chat-dm-inbox-title").text(
+			state.approvals.current_doctype + ": " + state.approvals.current_docname
+		);
+		$bar.find(".kashef-chat-approval-more-btn").on("click", open_approval_form_in_new_tab);
+		$bar.find(".kashef-chat-approval-refresh-btn").on("click", load_approval_detail);
+		$approvalsView.append($bar);
+
+		$('<div class="kashef-chat-approval-fields"></div>').appendTo($approvalsView);
+		$('<div class="kashef-chat-approval-actions"></div>').appendTo($approvalsView);
+
+		load_approval_detail();
+	}
+
+	function open_approval_form_in_new_tab() {
+		const doctype = state.approvals.current_doctype;
+		const docname = state.approvals.current_docname;
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_form_url", args: { doctype, docname } })
+			.then((r) => {
+				if (r.message) window.open(r.message, "_blank");
+			});
+	}
+
+	// Keyword match only decides *emphasis* (primary pill vs. plain outline
+	// button) -- every workflow action is equally functional either way,
+	// this just hints which one is the "forward" action at a glance, since
+	// real transition labels vary per site/doctype (there's no single
+	// literal "Approve" to special-case).
+	const APPROVAL_PRIMARY_ACTION_RX = /approv|accept|confirm|submit|complete/i;
+
+	function load_approval_detail() {
+		const doctype = state.approvals.current_doctype;
+		const docname = state.approvals.current_docname;
+		const $fields = $approvalsView.find(".kashef-chat-approval-fields");
+		const $actions = $approvalsView.find(".kashef-chat-approval-actions");
+		if (!$fields.length) return; // navigated away already
+
+		$fields.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+		$actions.empty();
+
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
+			.then((r) => {
+				if (state.approvals.current_doctype !== doctype || state.approvals.current_docname !== docname) return;
+				render_approval_fields($fields, r.message || {});
+			});
+
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_transitions", args: { doctype, docname } })
+			.then((r) => {
+				if (state.approvals.current_doctype !== doctype || state.approvals.current_docname !== docname) return;
+				render_approval_actions($actions, r.message || []);
+			});
+	}
+
+	function render_approval_fields($fields, summary) {
+		$fields.empty();
+		const rows = [
+			{ label: __("Status"), value: summary.workflow_state },
+			{ label: __("Owner"), value: summary.owner },
+			{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
+		].concat(summary.fields || []);
+
+		rows.forEach((row) => {
+			if (!row.value) return;
+			const $row = $('<div class="kashef-chat-approval-field-row"></div>');
+			$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
+			$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
+			$fields.append($row);
+		});
+	}
+
+	function render_approval_actions($actions, transitions) {
+		$actions.empty();
+		if (!transitions.length) {
+			$actions.append(
+				$('<div class="kashef-chat-history-empty"></div>').text(__("No actions available to you right now."))
+			);
+			return;
+		}
+
+		transitions.forEach((t) => {
+			const isPrimary = APPROVAL_PRIMARY_ACTION_RX.test(t.action || "");
+			const $btn = $("<button></button>")
+				.addClass(isPrimary ? "kashef-chat-collab-submit" : "kashef-chat-approval-action-btn")
+				.text(t.action);
+			$btn.on("click", () => confirm_approval_action(t.action));
+			$actions.append($btn);
+		});
+	}
+
+	function confirm_approval_action(action) {
+		const doctype = state.approvals.current_doctype;
+		const docname = state.approvals.current_docname;
+		frappe.confirm(__('Apply "{0}" to this document?', [action]), () => {
+			frappe
+				.call({ method: "kashef_chat.api.approvals.apply_action", args: { doctype, docname, action } })
+				.then(() => {
+					load_approval_detail();
+					refresh_approvals_badge();
+				});
+		});
 	}
 
 	// --------------------------------------------------------------------- voice

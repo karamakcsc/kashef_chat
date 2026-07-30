@@ -7,8 +7,10 @@ are stored as standard ERPNext `Note` records (see `INTEGRATION_NOTES.md`
 for the exact wire format), so a conversation started on one client is
 visible and continuable from the other.
 
-Features: native Desk-styled chat panel, mobile-matching welcome state,
-searchable conversation history, tool-calling via Frappe Assistant Core
+Features: native Desk-styled chat panel, a welcome state with the same
+greeting/intro wording as the mobile app plus clickable per-module starter
+chips (Desk line icons, no emoji) that prefill the composer, searchable
+conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
 with transcription, rich reply rendering (tables/charts with export to
@@ -23,6 +25,16 @@ plain internal messaging alongside the AI assistant:
   "View shared conversation" card.
 - **Send request to a department** — raises a `Kashef Chat Department
   Request` and notifies the department's members.
+
+A separate **Pending Approvals** header icon opens a generic inbox over
+Frappe's own Workflow engine — Pending/Approved tabs over any doctype's
+`Workflow Action` records, a read-only document summary, whatever workflow
+transitions are available to the current user, and a "More details" button
+(next to a Refresh icon, same low-emphasis style — not styled like the
+workflow action buttons below it) that opens the document's real Desk form
+in a new tab via `frappe.utils.get_url_to_form`. This is unrelated to the AI
+assistant/Collaborate — no LLM, no FAC, just Frappe's native
+`get_transitions`/`apply_workflow` (see `INTEGRATION_NOTES.md` for why).
 
 Both bell-icon (Notification Log) and realtime (Socket.IO) notifications
 are wired up, with click-through back into the right room/screen, and
@@ -109,6 +121,14 @@ Share this conversation. Two things are worth knowing:
   `Chat Access Roles` on the same doctype gates the whole widget, same as
   `Enable Chat` on Kashef Chat Settings; leave it empty to keep the
   existing "everyone" behavior.
+
+**Pending Approvals** also needs no configuration — it shows whatever
+`Workflow Action` records Frappe's own workflow engine already creates for
+the current user's roles, on whatever doctypes have an active `Workflow` on
+this site. It's gated by the same `Chat Access Roles` as the rest of the
+widget; there's no separate approvals-specific permission list, since
+per-document visibility is already Frappe's own workflow permission model,
+not something kashef_chat should duplicate.
 
 Upgrading from an older install: a migration patch runs automatically on
 `bench migrate` and converts any existing 1:1 messages into the new

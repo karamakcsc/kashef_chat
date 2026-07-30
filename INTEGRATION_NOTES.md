@@ -1419,3 +1419,302 @@ room under the hood (via the same `_get_or_create_direct_room` room
 creation/lookup Chats itself uses) instead of a bare
 `Kashef Chat Direct Message` row, and department requests were never
 rooms in the first place.
+
+## Matching ERPNext's own visual language (squircle + module blue)
+
+The header avatar and floating launcher previously used a plain circle and
+an assumed accent blue (`--blue-600`, with a hardcoded `#007be0` fallback
+that never actually mattered -- see below). Both were replaced with the
+*actual* shape and color Desk's own module icons use in this version,
+found by reading the shipped source rather than guessing:
+
+- **Shape**: `apps/frappe/frappe/public/scss/desk/sidebar_header.scss`'s
+  `.header-logo .icon-container` (the icon rendered by
+  `frappe.utils.desktop_icon()` for the current workspace, shown in the
+  sidebar-header workspace switcher -- the actual "Organization,
+  Accounting, Buying, ..." icon grid) uses `border-radius: 10px` on a
+  32px box, i.e. a 31.25% proportion. `.kashef-chat-button`,
+  `.kashef-chat-avatar`, and `.kashef-chat-launcher-ring` (which has to
+  trace the button's own outline, or the ping would look disconnected
+  from the shape it's supposedly surrounding) now use
+  `border-radius: 31.25%` -- a percentage, not a fixed px value, so the
+  proportion holds even if either box's size ever changes. The frappe.io
+  legacy `frappe.ui.app_icon` component (`app_icon.js`, still used by the
+  About dialog/navbar) uses a different ratio (8px/32px = 25%) but isn't
+  what's shown on the actual home/workspace screen in this version, so it
+  wasn't the one to match.
+- **Color**: `frappe.utils.desktop_pallete.blue` (in
+  `apps/frappe/frappe/public/js/frappe/utils/utils.js`) is the literal
+  hex `#0289F7` Desk uses as the default module-icon blue -- which is
+  exactly `--blue-500`'s value (`apps/frappe/frappe/public/scss/espresso/
+  _colors.scss`). Every accent blue in kashef_chat (avatar, launcher,
+  send buttons, active tab/chip states, mute-active color, edit-confirm,
+  voice spinner) now reads `var(--blue-500, #0289f7)` instead of
+  `--blue-600`, so it's the same blue as the rest of the Desk UI, not a
+  separately-chosen shade.
+- **Icon stroke**: the chat-bubble+antenna launcher icon's stroke-width
+  changed from `1.6` to `1.5` with `stroke-linecap`/`stroke-linejoin:
+  round` set at the `<svg>` level, matching
+  `apps/frappe/frappe/public/scss/common/icons.scss`'s `.icon` rule
+  (Desk's actual global default for every line icon) instead of an
+  arbitrary value. The sparkle badge (filled, not stroked) was already
+  consistent with Desk's own "solid" icon convention and didn't need a
+  change.
+
+**Bug found and fixed during this pass**: every "white icon/text on a
+colored button" rule in this file (avatar letter, send buttons, active
+tab text, badge counts, etc.) used `var(--text-on-gray, #fff)`. That
+fallback never actually applied, because Desk *does* define
+`--text-on-gray` (`common/css_variables.scss`: `--text-on-gray:
+var(--gray-700)`) -- a token meant for text placed on a *gray-colored
+background chip*, not white-on-blue. In practice this meant those
+elements were rendering dark gray-700 text/icons on a blue background
+instead of white, a real (if subtle) contrast bug nobody had flagged.
+Replaced with `var(--neutral, #fff)` throughout, which is the token
+Desk's own `.btn.btn-primary` uses for the same purpose
+(`common/buttons.scss`: `.btn.btn-primary { color: var(--neutral); }`) --
+`--neutral` resolves to `--neutral-white` in both light and dark mode, so
+this is also the first genuinely theme-correct choice, not a
+coincidentally-white one.
+
+Full audit of the remaining stylesheet: every other hardcoded color found
+was either already a `var(--frappe-token, fallback-matching-that-token's-
+real-value)` pair (correct, left alone), or one of two narrow, deliberate
+exceptions that a Frappe variable doesn't exist for and are called out
+inline in the stylesheet: the launcher tooltip (fixed dark chip in both
+themes, matching Bootstrap's own un-themed `.tooltip-inner`) and the chart
+color palette (`CHART_PALETTE` in the JS bundle -- distinct hues for
+multi-series data, not UI chrome, so tying it to a single theme token
+would defeat its purpose). Two small remaining literal hexes were swapped
+for the actual matching token instead of being left raw: the sparkle
+badge's white background/foreground pairing (`var(--neutral, #fff)`) and
+the unread-badge cutout ring, which now matches the page background it
+sits on (`var(--bg-color, #fff)`) rather than a fixed white, so it still
+reads as a "cutout" against a dark Desk background. A leftover unused
+attachment-chip rule (`rgba(127, 127, 127, 0.2)`, superseded by the real
+`.kashef-chat-attachment-chip` styling added during the room restructure)
+was pointed at `var(--control-bg)` instead.
+
+**Follow-up fix**: the Collaborate header icon (`👥`) was a native color
+emoji glyph, not a text symbol -- unlike `🕐`/`✚`/`✕` in the same row,
+which pick up `.kashef-chat-icon-btn`'s own `color`, most emoji fonts
+render "busts in silhouette" with its own fixed purple/indigo color that
+CSS `color` can't override, which is why it stood out. Replaced with a
+real Desk icon instead of another emoji:
+`frappe.utils.icon("users", "sm", "", "", "current-color", true)`. The
+`"current-color"` class matters, not just the `current_color: true`
+flag -- `apps/frappe/frappe/public/scss/common/icons.scss`'s `.icon` rule
+sets `stroke: var(--icon-stroke)` as a real CSS rule, which beats a bare
+`stroke="currentColor"` presentation attribute in the cascade; `.icon
+current-color { stroke: currentColor; }` (a real, later-in-source class
+rule) is the actual mechanism Desk's own sidebar icons
+(`sidebar.html`/`sidebar_item.html`) use to make an icon follow the
+button's own text color -- confirmed by grepping those files for the
+exact call pattern rather than assuming the boolean flag alone was
+enough. With no `color` override on `.kashef-chat-collab-icon` itself,
+the icon just inherits `.kashef-chat-icon-btn`'s existing `color:
+var(--text-light)` / hover `var(--text-color)`, so it's neutral gray and
+hover-reactive exactly like the other three icons in the same row,
+matching Desk's own toolbar icon behavior.
+
+**Follow-up fix**: the three Collaborate menu rows (Chats/Share this
+conversation/Send request to a department) had the same emoji-color
+problem one level further -- `💬`/`📤`/`💼` each carry their own fixed,
+unrelated emoji color (purple/blue/navy), so the row icons looked like
+three unrelated colors instead of one set. `.kashef-chat-collab-row-icon`
+is now a fixed chip, not a bare emoji: same squircle radius as the header
+avatar/launcher (`31.25%`) and the same `var(--blue-500, #0289f7))` Desk
+module-icon blue for all three rows, with a real Desk line icon inside
+(`message-circle`/`share-2`/`briefcase` via `frappe.utils.icon(name,
+"sm")`) rather than emoji. Unlike the header-row icon fix, these icons
+don't need the "current-color"/hover-follows-text-color trick -- they sit
+on a fixed blue chip, not a plain toolbar button, so the icon color is
+pinned to white with a plain descendant rule
+(`.kashef-chat-collab-row-icon .icon { stroke: var(--neutral, #fff); }`),
+which reliably overrides `icons.scss`'s `.icon { stroke: var(--icon-
+stroke); }` because a class-plus-descendant selector has higher
+specificity than the single-class rule it's overriding -- only the glyph
+differs between rows, never the container color or shape.
+
+## Welcome/empty-state redesign
+
+The welcome screen had the same emoji problem as the two fixes above, plus
+a purely cosmetic one: the ✨ hero icon and the six 🛒💰👥📦🏭📊 module
+emoji each carry their own fixed color, and the three static suggestion
+chips ("How many open purchase orders...", "Summarize this month's
+sales...", "Create a new supplier") were the only interactive element on
+the screen despite the module list being the more natural "pick a
+starting point" affordance. Protected wording (per explicit instruction)
+-- the greeting, the `**Kashef**`/`**كاشف**` intro line, and "How can I
+help you today?"/"تفضّل، بماذا أستطيع مساعدتك اليوم؟" -- is untouched,
+still built by `build_greeting_intro()` (renamed from
+`build_welcome_message()`, same greeting/intro logic minus the modules
+text) and a direct `WELCOME_STRINGS[lang].helpQuestion` lookup, both still
+rendered through the existing `render_text_segment()` markdown renderer
+so the bold intro still bolds correctly.
+
+What changed:
+- **Suggestion chips removed entirely** -- the `SUGGESTIONS` array and
+  `.kashef-chat-suggestion-chip`/`.kashef-chat-suggestions` CSS are gone,
+  not just hidden.
+- **Module list is now data, not text**: a `MODULES` array (icon name +
+  `{en, ar}` label + `{en, ar}` starter question per module) replaces the
+  old `modulesTitle`/`modulesLine1`/`modulesLine2` strings in
+  `WELCOME_STRINGS` -- there's no "I cover all system modules:" heading
+  text left to keep in sync with the mobile app's wording, since the
+  interactive chip row itself now communicates that. Icon choices are
+  generic Desk line icons (`shopping-cart`/`dollar-sign`/`users`/
+  `package`/`factory`/`trending-up`), not attempts to reproduce
+  ERPNext's own per-module custom-colored workspace icons (those are a
+  separate, differently-loaded asset system --
+  `frappe.utils.desktop_icon()`/`get_desktop_icon()` -- built for
+  per-installation color variety, not a fixed single-accent set, so they
+  weren't the right source to copy from for "one consistent color").
+  Clicking a chip fills the composer with that module's starter question
+  in the user's current language and focuses it -- it does not send,
+  matching the old suggestion-chip behavior exactly (same "user still
+  reviews and hits send" requirement).
+- **Layout**: `.kashef-chat-welcome` is now a `flex; flex-direction:
+  column` with one shared `gap` between icon / greeting+intro / module
+  chips / closing question, instead of each block carrying its own
+  margin -- so spacing between all four sections is uniform rather than
+  loosely stacked.
+- **Colors**: the hero icon (`sparkles`) and each module chip's icon are
+  pinned to `var(--blue-500, #0289f7)` (the same Desk module-icon blue as
+  the header avatar/Collaborate icons); each chip itself uses the
+  `--bg-light-blue`/`--text-on-light-blue`/`--blue-500` pairing already
+  established elsewhere in this file (department-request status pills)
+  for an "outline/tint" pill rather than a solid fill, since these sit
+  inline with body text rather than as a standalone icon chip.
+
+## Pending Approvals / Document Viewer
+
+Requested as "add a More details button next to the refresh icon on the
+document viewer screen" — that screen didn't exist in kashef_chat (it's a
+feature of the separate `kashef` Flutter mobile app,
+`document_viewer_page.dart`, part of a Pending Approvals -> Document Viewer
+-> Approved inbox). Confirmed with the user to build that inbox first, then
+add the requested button as part of it.
+
+**Explicitly out of scope, and why**: the mobile app also has an OCR/
+scan-a-document-to-create-a-record flow, but that lives entirely inside its
+AI chat (an image goes to the LLM's own vision, a second LLM call structures
+the result into JSON, and the user then asks the assistant in plain language
+to create the document via its existing FAC tool-calling loop) — kashef_chat's
+chat already supports exactly that end to end today (system prompt +
+`api/agent.py`'s tool loop), so there was nothing to port for that half.
+Only the Pending Approvals/Document Viewer/Approved inbox itself needed
+building, and it turns out to have nothing OCR-specific about it either --
+it's a generic view over Frappe's own `Workflow`/`Workflow Action`
+doctypes for *any* doctype with an active workflow, not a new schema.
+
+**Native Frappe workflow API, not FAC/MCP**: the mobile app talks to this
+inbox through FAC's MCP tools (`get_pending_approvals`/`run_workflow`) with
+a native-REST fallback baked in for when FAC is unavailable -- verified by
+reading `fac_mcp_service.dart`/`pending_approvals_page.dart` directly. But
+`kashef_chat/integrations/fac_bridge.py`'s `execute_tool()` is only ever
+called today from inside the LLM agent loop (`api/agent.py`) -- there's no
+existing path for a plain button click to call a FAC tool deterministically,
+and workflow approvals don't inherently need FAC's assistant-tool layer at
+all. So `api/approvals.py` calls Frappe's own
+`frappe.model.workflow.get_transitions(doc)`/`apply_workflow(doc, action)`
+directly instead -- verified via direct reads of
+`apps/frappe/frappe/model/workflow.py` and
+`.../workflow/doctype/workflow_action/workflow_action.py` (not assumed):
+
+- `get_transitions(doc)` already calls `doc.check_permission("read")` and
+  filters transitions to `frappe.get_roles()` internally -- no separate
+  role-filtering needed in `api/approvals.py`.
+- `apply_workflow(doc, action)` saves/submits/cancels the doc itself
+  depending on the transition's target `doc_status`, and its own exceptions
+  (`WorkflowTransitionError`, "Self approval is not allowed", "Illegal
+  Document Status...") are already clean, specific, translated messages --
+  `apply_action()` re-raises `frappe.ValidationError` as-is rather than
+  masking it behind the generic try/except/log_error/throw pattern
+  `api/chat.py` uses for actually-unpredictable LLM provider errors; only
+  truly unexpected exceptions get the generic treatment here.
+- `Workflow Action` records (the `status: Open/Completed` "pending approval
+  ticket" Frappe already maintains) are created and completed **automatically**
+  by existing Frappe document-lifecycle hooks (`process_workflow_actions`/
+  `update_completed_workflow_actions` in `workflow_action.py`) whenever a
+  workflow state changes -- `api/approvals.py` never creates or completes
+  these itself, only reads them and calls `apply_workflow`.
+- `Workflow Action.get_permission_query_conditions` already scopes a plain
+  `frappe.get_list("Workflow Action", filters={"status": ...})` to the
+  current user's roles automatically -- confirmed no custom SQL is needed.
+  `get_pending_count()` deliberately uses `get_list` (permission-respecting),
+  not `db.count`/`get_all` -- the same bypass-permissions mistake this
+  project already made and caught once before, in an earlier feature's test
+  script.
+
+**No new `Kashef Chat Permissions` field.** Every `api/approvals.py`
+function starts with the same coarse `user_has_chat_access()` gate
+`api/chat.py`/`api/collaborate.py` already use ("can this user use
+kashef_chat at all"). Per-document visibility is left entirely to Frappe's
+own `Workflow Action` permission-query-conditions and
+`doc.check_permission("read")` -- deliberately not duplicated with a
+second, kashef_chat-specific role list, since Frappe's workflow permission
+model already owns this decision correctly.
+
+**"More details" button**: `frappe.utils.get_url_to_form(doctype, docname)`
+(`apps/frappe/frappe/utils/data.py:2001`) called server-side from a new
+`get_document_form_url` endpoint, per the explicit instruction to use
+Frappe's own URL helper rather than hand-building a kebab-case route
+client-side (confirmed some doctypes don't slug the way a naive conversion
+would guess). The client just does
+`frappe.call(...).then((r) => window.open(r.message, "_blank"))`. Verified
+against real site data that this returns the exact same URL as calling
+`frappe.utils.get_url_to_form` directly (`.../desk/purchase-order/PUR-ORD-2026-00033`).
+
+**UI structure** -- follows the exact same `SECONDARY_VIEWS`/`show_view()`
+full-panel pattern every other secondary screen already uses, and the same
+"inner in-view bar" pattern `render_room_list()`/`render_room_detail()`
+established (a `.kashef-chat-dm-inbox-bar` built *inside* the view
+container, since the shared generic secondary header is only back-arrow +
+title with no icon slot):
+- **List** (`render_approvals_list`) -- Pending/Approved tabs (the real
+  `Workflow Action` field values, `"Open"`/`"Completed"`, not separately
+  invented labels) over `.kashef-chat-history-row`-shaped rows, icon chip
+  reusing `.kashef-chat-collab-row-icon` (generic `file-text` glyph --
+  a per-doctype icon mapping would be disproportionate to this feature) and
+  a neutral `.kashef-chat-approvals-state-chip` for the workflow state
+  (unlike the department-request status pill, workflow states are
+  arbitrary per-doctype strings, so this is a single neutral style, not
+  colored per value).
+- **Detail** (`render_approval_detail`) -- its own inner bar: back (to
+  list), title, then **More details, then Refresh** in that order (per the
+  explicit "positioned before it"), both plain `.kashef-chat-icon-btn` --
+  same low-emphasis style as every other header icon, deliberately not
+  styled like the workflow action buttons below. Read-only field summary
+  (`get_document_summary` -- capped at 12 simple-fieldtype `in_list_view`/
+  `bold` fields; not a generic form renderer, since the entire point of
+  "More details" is to hand off to the real form for anything beyond this
+  quick summary) plus one button per available transition
+  (`.kashef-chat-collab-submit` for actions whose label matches
+  `/approv|accept|confirm|submit|complete/i` -- emphasis only, every
+  transition is equally functional -- else a new plain
+  `.kashef-chat-approval-action-btn`), applied via `frappe.confirm(...)`
+  (Frappe's own built-in confirm dialog, appropriate since this mutates a
+  real document) rather than custom confirm UI.
+- Pending-count badge reuses the existing `.kashef-chat-collab-badge`
+  CSS class and `set_badge()` helper -- required scoping the Collaborate
+  badge's own selector from a bare `.kashef-chat-collab-badge` to
+  `.btn-collaborate .kashef-chat-collab-badge` (and the new one to
+  `.btn-approvals .kashef-chat-collab-badge`), since the class is no longer
+  unique in the DOM once both header icons carry one.
+
+**Known, deliberate gap**: unlike Collaborate's rooms (which have a
+dedicated `kashef_chat_room_message` realtime event), there is no realtime
+push when a new `Workflow Action` is created -- Frappe's generic bell-icon
+`"notification"` event isn't reliably correlated with workflow actions (no
+`send_email_alert` != a Notification Log entry), so the pending-count badge
+only refreshes on panel init and after the user applies an action
+themselves, not live when someone else's document reaches their queue.
+Flagging this rather than silently leaving it unnoticed.
+
+**Scope cut, stated explicitly**: the mobile app's no-workflow-fallback
+Save/Submit/Cancel action bar (`document_viewer_page.dart`'s `_ActionBar`
+non-workflow branch) was not ported -- every entry in this inbox originates
+from a `Workflow Action` record, which by definition only exists when an
+active workflow is present, so that fallback path has no reachable case
+here.

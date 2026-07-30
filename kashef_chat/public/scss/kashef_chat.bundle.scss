@@ -3,6 +3,13 @@
 // version's actual names) rather than hardcoded hex values, so light/dark
 // mode and this site's own branding (--primary is a near-black accent here,
 // not the classic Frappe blue) just work without any extra effort.
+//
+// The avatar/launcher squircle (31.25% border-radius) and the accent blue
+// (--blue-500, #0289f7) are not arbitrary -- they're the exact values Desk's
+// own module icons use (frappe.utils.desktop_icon()'s "blue" palette entry,
+// and .header-logo .icon-container's 10px-on-32px radius in
+// apps/frappe/frappe/public/scss/desk/sidebar_header.scss), so this widget
+// reads as a native module rather than a separately branded add-on.
 
 // Fixed-position wrapper around the launcher button -- holds the button
 // itself, the pulsing attention ring behind it, and the hover tooltip above
@@ -28,12 +35,13 @@
 // Subtle "radar ping" -- a plain ring expanding and fading behind the
 // button, not a blurred glow, so it reads as an attention cue rather than
 // noise. Same accent blue as the button itself for both light and dark
-// Desk themes (--blue-600 already adapts per theme).
+// Desk themes (--blue-500 already adapts per theme). Same squircle radius
+// as the button it surrounds, so the ring traces the button's actual shape.
 .kashef-chat-launcher-ring {
 	position: absolute;
 	inset: 0;
-	border-radius: 50%;
-	border: 2px solid var(--blue-600, #007be0);
+	border-radius: 31.25%;
+	border: 2px solid var(--blue-500, #0289f7);
 	pointer-events: none;
 	z-index: 0;
 	animation: kashef-chat-launcher-ping 2s ease-out infinite;
@@ -54,11 +62,14 @@
 	position: relative;
 	width: 100%;
 	height: 100%;
-	border-radius: 50%;
+	// Squircle, matching Desk's own module-icon proportion exactly (10px
+	// radius on a 32px box in .header-logo .icon-container -- 10/32), not a
+	// plain circle.
+	border-radius: 31.25%;
 	border: none;
 	// Same accent blue as .kashef-chat-avatar / .kashef-chat-send-btn.
-	background: var(--blue-600, #007be0);
-	color: var(--text-on-gray, #fff);
+	background: var(--blue-500, #0289f7);
+	color: var(--neutral, #fff);
 	box-shadow: var(--shadow-base, 0 2px 10px rgba(0, 0, 0, 0.25));
 	cursor: pointer;
 	z-index: 1;
@@ -87,8 +98,8 @@
 	width: 18px;
 	height: 18px;
 	border-radius: 50%;
-	background: #fff;
-	color: var(--blue-600, #007be0);
+	background: var(--neutral, #fff);
+	color: var(--blue-500, #0289f7);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -114,14 +125,16 @@
 	box-sizing: border-box;
 	border-radius: 999px;
 	background: var(--red-500, #e03636);
-	color: #fff;
+	color: var(--neutral, #fff);
 	font-size: 10px;
 	font-weight: 700;
 	line-height: 1;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	box-shadow: 0 0 0 2px #fff;
+	// Cutout ring matching the page background it sits on (not a themed
+	// surface -- this badge floats directly on the Desk page, not a card).
+	box-shadow: 0 0 0 2px var(--bg-color, #fff);
 	pointer-events: none;
 }
 
@@ -205,12 +218,13 @@
 .kashef-chat-avatar {
 	width: 32px;
 	height: 32px;
-	border-radius: 50%;
-	// Frappe's own accent blue (theme-invariant token, same shade in light
-	// and dark mode -- see --text-on-light-blue, which uses this same
-	// variable as its "blue" half) instead of --primary (near-black here).
-	background: var(--blue-600, #007be0);
-	color: var(--text-on-gray, #fff);
+	// Same squircle proportion as Desk's own .header-logo .icon-container
+	// (10px radius on this exact 32px box) and the launcher button below.
+	border-radius: 31.25%;
+	// Frappe's own module-icon blue (frappe.utils.desktop_pallete.blue)
+	// instead of --primary (near-black here).
+	background: var(--blue-500, #0289f7);
+	color: var(--neutral, #fff);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -413,7 +427,7 @@
 	padding: 0 3px;
 	border-radius: 7px;
 	background: var(--red-500, #e03636);
-	color: #fff;
+	color: var(--neutral, #fff);
 	font-size: 9px;
 	line-height: 14px;
 	text-align: center;
@@ -445,17 +459,24 @@
 	}
 }
 
+// One consistent chip for all three Collaborate rows (Chats/Share/Department
+// request) -- same squircle proportion as the header avatar/launcher
+// (31.25%, matching Desk's own module-icon radius) and the same Desk
+// module-icon blue, so only the glyph inside varies between rows instead of
+// each row having its own ad-hoc color.
 .kashef-chat-collab-row-icon {
 	width: 28px;
 	height: 28px;
-	border-radius: 50%;
-	background: var(--control-bg);
-	color: var(--text-light);
+	border-radius: 31.25%;
+	background: var(--blue-500, #0289f7);
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	font-size: 13px;
 	flex-shrink: 0;
+
+	.icon {
+		stroke: var(--neutral, #fff);
+	}
 }
 
 .kashef-chat-collab-row-label {
@@ -471,7 +492,7 @@
 	padding: 0 5px;
 	border-radius: 8px;
 	background: var(--red-500, #e03636);
-	color: #fff;
+	color: var(--neutral, #fff);
 	font-size: 10px;
 	font-weight: 700;
 	line-height: 16px;
@@ -483,11 +504,12 @@
 	font-size: 14px;
 }
 
-// Shared layout for the 3 sub-screens (chats/share/department-request).
+// Shared layout for the sub-screens (chats/share/department-request/approvals).
 .kashef-chat-collab-rooms,
 .kashef-chat-collab-share,
 .kashef-chat-collab-dept,
-.kashef-chat-collab-shared-view {
+.kashef-chat-collab-shared-view,
+.kashef-chat-collab-approvals {
 	flex: 1;
 	min-height: 0;
 	display: flex;
@@ -568,7 +590,7 @@
 	width: 7px;
 	height: 7px;
 	border-radius: 50%;
-	background: var(--blue-600, #007be0);
+	background: var(--blue-500, #0289f7);
 	flex-shrink: 0;
 }
 
@@ -672,8 +694,8 @@
 	height: 30px;
 	border-radius: 50%;
 	border: none;
-	background: var(--blue-600, #007be0);
-	color: var(--text-on-gray, #fff);
+	background: var(--blue-500, #0289f7);
+	color: var(--neutral, #fff);
 	cursor: pointer;
 	flex-shrink: 0;
 	font-size: 12px;
@@ -727,8 +749,8 @@
 	}
 
 	&.kashef-chat-active {
-		background: var(--blue-600, #007be0);
-		color: var(--text-on-gray, #fff);
+		background: var(--blue-500, #0289f7);
+		color: var(--neutral, #fff);
 	}
 }
 
@@ -751,7 +773,7 @@
 }
 
 .kashef-chat-room-mute-btn.kashef-chat-room-muted {
-	color: var(--blue-600, #007be0);
+	color: var(--blue-500, #0289f7);
 }
 
 .kashef-chat-room-msg-sender {
@@ -799,6 +821,76 @@
 		&:hover {
 			color: var(--text-color);
 		}
+	}
+}
+
+// -------------------------------------------------------------- approvals
+
+// Workflow states are arbitrary per-doctype strings (not a fixed enum like
+// the department-request status pill), so this is a single neutral style
+// rather than per-value coloring.
+.kashef-chat-approvals-state-chip {
+	flex-shrink: 0;
+	font-size: 9px;
+	font-weight: 600;
+	padding: 1px 6px;
+	border-radius: 8px;
+	background: var(--control-bg);
+	color: var(--text-muted);
+}
+
+.kashef-chat-approval-fields {
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.kashef-chat-approval-field-row {
+	display: flex;
+	gap: 8px;
+	font-size: 12px;
+}
+
+.kashef-chat-approval-field-label {
+	flex-shrink: 0;
+	width: 40%;
+	color: var(--text-muted);
+}
+
+.kashef-chat-approval-field-value {
+	flex: 1;
+	min-width: 0;
+	color: var(--text-color);
+	word-break: break-word;
+}
+
+.kashef-chat-approval-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 0 12px 12px;
+	margin-top: auto;
+
+	// Reused from the Share/Department Request forms, but sitting inline
+	// among other action buttons here rather than alone at the bottom of a
+	// form -- its standalone top margin would misalign it in a row.
+	.kashef-chat-collab-submit {
+		margin: 0;
+	}
+}
+
+.kashef-chat-approval-action-btn {
+	padding: 8px 14px;
+	border-radius: 18px;
+	border: 1px solid var(--border-color);
+	background: var(--control-bg);
+	color: var(--text-color);
+	font-size: 13px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--bg-light-gray, var(--control-bg));
 	}
 }
 
@@ -909,9 +1001,9 @@
 	cursor: pointer;
 
 	&.kashef-chat-active {
-		background: var(--blue-600, #007be0);
-		border-color: var(--blue-600, #007be0);
-		color: var(--text-on-gray, #fff);
+		background: var(--blue-500, #0289f7);
+		border-color: var(--blue-500, #0289f7);
+		color: var(--neutral, #fff);
 	}
 }
 
@@ -954,8 +1046,8 @@
 	padding: 8px 14px;
 	border-radius: 18px;
 	border: none;
-	background: var(--blue-600, #007be0);
-	color: var(--text-on-gray, #fff);
+	background: var(--blue-500, #0289f7);
+	color: var(--neutral, #fff);
 	font-size: 13px;
 	cursor: pointer;
 
@@ -981,47 +1073,82 @@
 
 // ------------------------------------------------------------- welcome state
 
+// One evenly-spaced column (icon -> greeting/intro -> module chips -> closing
+// question) instead of loosely stacked centered text -- each direct child
+// gets the same gap via the flex container rather than each block picking
+// its own ad-hoc margin.
 .kashef-chat-welcome {
 	margin: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
 	text-align: center;
-	padding: 20px;
-	max-width: 280px;
+	padding: 24px 20px;
+	max-width: 300px;
 }
 
 .kashef-chat-welcome-icon {
-	font-size: 32px;
-	margin-bottom: 8px;
+	display: flex;
+	.icon {
+		width: 36px;
+		height: 36px;
+		stroke: var(--blue-500, #0289f7);
+	}
 }
 
 .kashef-chat-welcome-message {
 	font-size: 13px;
 	color: var(--text-color);
 	text-align: center;
-	margin-bottom: 14px;
 
 	.kashef-chat-text {
 		text-align: center;
 	}
 }
 
-.kashef-chat-suggestions {
+// Interactive replacement for the old static suggestion chips -- same
+// squircle-and-blue language as the header avatar/Collaborate icons, but as
+// an outline/tint pill (not a solid fill) since these sit inline with text
+// rather than as a standalone icon chip.
+.kashef-chat-welcome-modules {
 	display: flex;
-	flex-direction: column;
+	flex-wrap: wrap;
+	justify-content: center;
 	gap: 6px;
 }
 
-.kashef-chat-suggestion-chip {
-	background: var(--control-bg);
-	border: 1px solid var(--border-color);
-	border-radius: 14px;
-	padding: 6px 12px;
+.kashef-chat-welcome-module-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	border: 1px solid var(--blue-500, #0289f7);
+	background: var(--bg-light-blue, #eaf3fc);
+	color: var(--text-on-light-blue, #1b4c7a);
+	border-radius: 999px;
+	padding: 5px 12px 5px 8px;
 	font-size: 12px;
-	color: var(--text-color);
 	cursor: pointer;
-	text-align: left;
+
+	.icon {
+		width: 14px;
+		height: 14px;
+		stroke: var(--blue-500, #0289f7);
+	}
 
 	&:hover {
-		background: var(--bg-light-gray, var(--control-bg));
+		background: var(--bg-blue, var(--blue-100));
+	}
+}
+
+.kashef-chat-welcome-question {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-color);
+	text-align: center;
+
+	.kashef-chat-text {
+		text-align: center;
 	}
 }
 
@@ -1085,8 +1212,8 @@
 	}
 
 	.kashef-chat-edit-confirm {
-		background: var(--blue-600, #007be0);
-		color: var(--text-on-gray, #fff);
+		background: var(--blue-500, #0289f7);
+		color: var(--neutral, #fff);
 		border-color: transparent;
 
 		&:hover {
@@ -1129,7 +1256,7 @@
 
 	&.kashef-chat-action-speaking {
 		opacity: 1;
-		color: var(--blue-600, #007be0);
+		color: var(--blue-500, #0289f7);
 	}
 
 	&.kashef-chat-action-loading {
@@ -1141,7 +1268,7 @@
 
 	&.kashef-chat-action-active {
 		opacity: 1;
-		color: var(--blue-600, #007be0);
+		color: var(--blue-500, #0289f7);
 	}
 }
 
@@ -1390,7 +1517,7 @@
 
 .kashef-chat-msg-attachment-chip {
 	font-size: 11px;
-	background: rgba(127, 127, 127, 0.2);
+	background: var(--control-bg);
 	border-radius: 10px;
 	padding: 2px 8px;
 	cursor: pointer;
@@ -1487,8 +1614,8 @@
 	height: 30px;
 	border-radius: 50%;
 	border: none;
-	background: var(--blue-600, #007be0);
-	color: var(--text-on-gray, #fff);
+	background: var(--blue-500, #0289f7);
+	color: var(--neutral, #fff);
 	cursor: pointer;
 	flex-shrink: 0;
 	display: flex;
@@ -1506,7 +1633,7 @@
 	// between the send arrow and Icons.stop_rounded on an error-colored circle.
 	&.kashef-chat-btn-stop {
 		background: var(--red-500, #e03636);
-		color: var(--text-on-gray, #fff);
+		color: var(--neutral, #fff);
 	}
 }
 
@@ -1591,7 +1718,7 @@
 	height: 14px;
 	border-radius: 50%;
 	border: 2px solid var(--border-color);
-	border-top-color: var(--blue-600, #007be0);
+	border-top-color: var(--blue-500, #0289f7);
 	flex-shrink: 0;
 	animation: kashef-chat-spin 0.8s linear infinite;
 }
