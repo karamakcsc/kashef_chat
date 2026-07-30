@@ -1178,14 +1178,14 @@
 	// anymore, since it must also include Pending Approvals).
 	function refresh_unread_badge() {
 		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_count" }).then((r) => {
-			set_badge($panel.find(".btn-collaborate .kashef-chat-collab-badge"), r.message || 0, 99);
+			set_badge($panel.find(".btn-collaborate .kashef-chat-collab-badge"), r.message || 0, 9);
 		});
 		refresh_launcher_badge();
 	}
 
 	function refresh_approvals_badge() {
 		frappe.call({ method: "kashef_chat.api.approvals.get_pending_count" }).then((r) => {
-			set_badge($panel.find(".btn-approvals .kashef-chat-collab-badge"), r.message || 0, 99);
+			set_badge($panel.find(".btn-approvals .kashef-chat-collab-badge"), r.message || 0, 9);
 		});
 		refresh_launcher_badge();
 	}

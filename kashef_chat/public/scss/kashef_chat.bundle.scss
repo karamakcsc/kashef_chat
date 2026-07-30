@@ -420,8 +420,15 @@
 
 // Header icon + unread badge. `.kashef-chat-icon-btn` already gives the
 // button its base look (see near the top of this file); this just adds the
-// positioning context for the badge and the badge itself.
-.btn-collaborate {
+// positioning context for the badge and the badge itself. Both header
+// icons that carry a badge need this -- .btn-approvals was missing it
+// entirely, which is the actual bug behind a badge count appearing
+// "disconnected" from any icon: with no positioned ancestor of its own,
+// .kashef-chat-collab-badge's `position: absolute` was resolving against
+// some ancestor much further up the DOM (the fixed-position panel itself),
+// not the button it's meant to sit on.
+.btn-collaborate,
+.btn-approvals {
 	position: relative;
 }
 
@@ -439,6 +446,11 @@
 	line-height: 14px;
 	text-align: center;
 	pointer-events: none;
+	// Cutout ring matching the panel's own background (not the Desk page
+	// background the launcher badge's ring matches -- this badge sits
+	// inside the panel header, a different surface) so it reads as a
+	// distinct layer on top of the icon rather than blending into it.
+	box-shadow: 0 0 0 2px var(--modal-bg);
 }
 
 // The generic secondary header (Collaborate + its 3 sub-screens) reuses the

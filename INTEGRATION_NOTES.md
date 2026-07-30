@@ -2547,3 +2547,49 @@ of fixes (this bench's gunicorn runs `--preload`, requiring a
 `bench restart` after every backend change, and the browser needs a
 fresh load of the newly-hashed bundle filename) rather than a remaining
 code defect.
+
+## Found the real cause of the "badge disconnected from any icon" bug
+
+Previously investigated the "27" as a counting question (concluded:
+accurate, not a bug) without looking closely enough at *where on screen*
+it was rendering. This report -- "a badge appearing disconnected from any
+specific icon" -- pointed at layout, not counting, and turned up a real,
+concrete CSS bug: `.btn-collaborate { position: relative; }` has existed
+since the Collaborate header icon was first built, giving
+`.kashef-chat-collab-badge`'s `position: absolute` a correct positioned
+ancestor to anchor to. **`.btn-approvals` never got the equivalent rule**
+when the Pending Approvals header icon was added several turns later --
+its badge (same CSS class, reused as-is) had no positioned ancestor of
+its own to anchor to, so `position: absolute` resolved against whatever
+positioned ancestor was next up the DOM tree (the fixed-position panel
+itself), landing the Approvals badge somewhere else in the header
+entirely instead of on its own icon. Fixed with one shared rule
+(`.btn-collaborate, .btn-approvals { position: relative; }`).
+
+Also added while in this CSS (per the explicit "thin border matching the
+surrounding background" requirement, previously missing entirely for
+these two badges): `box-shadow: 0 0 0 2px var(--modal-bg)` -- `--modal-bg`
+specifically, not `--bg-color` (used for the launcher badge's own ring) --
+these two badges sit inside the panel header, whose background is the
+panel's `--modal-bg`, a different surface than the Desk page the launcher
+floats on; using the wrong one would have made the ring mismatch its
+actual background in either light or dark mode. Display cap on both
+lowered from 99+ to 9+, per the explicit spec for these two badges (they
+were originally capped higher on the assumption of more room to show a
+larger number; the Launcher's own 9+ cap was left as-is, already matching).
+
+The launcher's own combined-count endpoint, live-refresh wiring, and
+visual style (all built in earlier passes) were re-checked and found
+already correct and unchanged -- this pass was specifically about the two
+in-panel icon badges' own positioning/styling bug, not the combined
+total's logic.
+
+**Verified end to end** with the same disposable-test-data method as
+before, checking all three numbers independently this time: baseline
+`collab=0, approvals=27, combined=27`; created one DM, one group-room
+message, one department request, and one workflow approval; confirmed
+`collab` increased by exactly 3 (28->... i.e. 0->3), `approvals` by
+exactly 1 (27->28), `combined` by exactly 4 (27->31), and
+`combined == collab + approvals` held at both baseline and after: exactly
+the 3/1/4 split requested. Deleted all four test artifacts and confirmed
+every number returned to its exact baseline.
