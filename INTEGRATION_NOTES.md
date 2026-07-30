@@ -1992,3 +1992,91 @@ having no bar at all when there's nothing to do (verified: the real
 document's "Approved" state has no further transition available to
 Administrator, correctly renders the locked bar) -- and the existing
 "More details" button, unchanged, reusing `get_document_form_url`.
+
+## Follow-up: pending-list accuracy, spacing/alignment, and a re-confirmed color audit
+
+Three smaller fixes on top of the above.
+
+### 1. "Open" no longer means "actually actionable"
+
+`list_approvals("Open")`/`get_pending_count()` used to trust `Workflow
+Action.status == "Open"` (plus Frappe's own permission-query role scoping)
+as the whole truth. That's necessary but not sufficient: `permitted_roles`
+is the coarse role set computed once at row-creation time, but a
+transition's own `condition` (e.g. "only if grand_total > 1000") is
+re-evaluated by `get_transitions()` against the document's *current* data
+and can fail even when the role matches; and a document's real current
+workflow state can, in principle, move past what a given Open row still
+has cached if some intermediate transition wasn't cleanly completed.
+`_list_open_actionable_rows()` (used by both `list_approvals("Open")` and
+`get_pending_count()`, so the badge number always matches what the list
+actually shows) now cross-checks every candidate row with a fresh
+`get_transitions()` call for the current session user and drops it if that
+comes back empty -- which also naturally excludes documents already in a
+terminal/approved state with nothing left to do, not just genuinely stale
+rows.
+
+Honest caveat: every real user on this site (`Administrator`, `msiam`,
+`yghoul`) currently holds System Manager plus nearly every business role,
+and this site has zero conditional (`condition`-bearing) Workflow
+Transitions -- so there's currently no real row on this site that the new
+filter actually removes; verified all 25 Open rows pass through unchanged
+for all three users (`get_pending_count() == len(list_approvals("Open"))`
+in every case). The fix is still correct and worth having -- a
+narrower-role user or a conditional transition would hit exactly the gap
+it closes -- just noting that it wasn't reproducible with today's actual
+data, unlike the other fixes in this document, which all had a concrete
+before/after example.
+
+### 2. Spacing/alignment pass
+
+Found one genuine bug during this pass, not just polish: `.kashef-chat-doc-card-map`
+(the chat card's Geolocation wrapper) had no layout rule at all -- its
+label/tile/link children were stacking with zero gap between them, plain
+block flow. Added the missing rule.
+
+Beyond that, the field/map/attachment/action areas had gaps chosen ad hoc
+per-element (4/6/8px used inconsistently for similar-purpose spacing).
+Normalized to a small, explicit scale, applied identically in both the
+Approvals Document Viewer and the chat's inline card since both share the
+same field/map/attachment building blocks:
+- **10px** between distinct block-level sections in the full-screen
+  Document Viewer (state banner / field list / map / attachments) --
+  `.kashef-chat-approval-fields`'s own gap, up from a flat 6px that didn't
+  distinguish "different kind of content" from "next row in the same
+  list".
+- **6px** between sibling items of the same repeated kind (individual
+  field rows, multiple attachment items) -- field rows now live in their
+  own `.kashef-chat-approval-field-list` wrapper (used by both `render_
+  approval_fields` and `render_document_card_summary` via the shared
+  `append_field_rows`) so this tier is distinct from the 10px section tier
+  above, which flattening everything into one container made impossible
+  to express.
+- **4px** for a caption directly above its own visual content (a
+  Geolocation field's label above its map tile, a Signature field's label
+  above its image) -- made consistent between `.kashef-chat-approval-map`
+  and `.kashef-chat-approval-attachment-item`, which had drifted to
+  different values despite being the same pattern.
+- The inline document card keeps its own slightly tighter **8px** rhythm
+  between its outer sections (header/details-title/fields/extra/actions/
+  more-button) rather than adopting the full-screen view's 10px --
+  deliberate, not an inconsistency: the card is a fixed 280px, meant to be
+  a compact glance, not a second full-screen layout.
+- `.kashef-chat-approval-field-row` also gained `align-items: baseline` so
+  a label and a value that wraps to a second line still read as one
+  aligned "label: value" pair instead of top-of-box/top-of-box by
+  default-block-alignment accident.
+
+### 3. Color audit re-confirmed, one pre-existing exception noted (not new)
+
+Grepped the entire stylesheet for any hex code not already inside a
+`var(--token, fallback)` pair. Result: two comments, plus the launcher
+tooltip's `color: #fff` -- already a deliberate, documented exception from
+an earlier pass (`.kashef-chat-launcher-tooltip` is intentionally a fixed
+dark chip in both themes, matching Bootstrap's own un-themed tooltip
+styling; no Frappe variable exists for it). Nothing in the Document
+Viewer/Approvals/inline-card CSS or JS is a new hardcoded color -- every
+state banner, status pill, map pin, and attachment border already routes
+through a real Frappe theme variable (confirmed against this version's
+actual `--bg-light-yellow`/`--bg-green`/`--alert-bg-danger`/`--blue-500`/
+`--red-500` values, not assumed).

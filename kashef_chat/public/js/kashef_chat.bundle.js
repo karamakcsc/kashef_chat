@@ -2535,14 +2535,24 @@
 	// Shared by the Approvals Document Viewer and the chat's inline document
 	// card (render_document_card) -- plain label/value rows, no special
 	// formatting needed either place.
+	// Rows go in their own tightly-grouped wrapper (see
+	// .kashef-chat-approval-field-list) rather than directly into
+	// $container, which also holds the state banner/map/attachments --
+	// those need more visual breathing room between them than between two
+	// plain field rows, and flattening everything into one container with
+	// a single gap value made that impossible to express.
 	function append_field_rows($container, rows) {
-		rows.forEach((row) => {
-			if (!row.value) return;
+		const visible = rows.filter((row) => row.value);
+		if (!visible.length) return;
+
+		const $list = $('<div class="kashef-chat-approval-field-list"></div>');
+		visible.forEach((row) => {
 			const $row = $('<div class="kashef-chat-approval-field-row"></div>');
 			$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
 			$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
-			$container.append($row);
+			$list.append($row);
 		});
+		$container.append($list);
 	}
 
 	// Shared by the same two callers -- Signature/base64-image fields as

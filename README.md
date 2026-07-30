@@ -31,7 +31,10 @@ the AI assistant:
 
 A separate **Pending Approvals** header icon opens a generic inbox over
 Frappe's own Workflow engine — Pending/Approved tabs over any doctype's
-`Workflow Action` records, a read-only document summary (workflow state as
+`Workflow Action` records (the Pending tab only ever shows documents the
+current user can genuinely act on right now — cross-checked against the
+workflow's live transitions, not just the record's own cached status), a
+read-only document summary (workflow state as
 a colored banner, Geolocation fields as a map preview, Signature/base64
 image fields as real images in an Attachments section), whatever workflow
 transitions are available to the current user (or Save/Submit/Cancel/Amend

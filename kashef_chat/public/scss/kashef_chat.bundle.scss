@@ -840,8 +840,18 @@
 	color: var(--text-muted);
 }
 
+// 10px between DISTINCT block-level sections (state banner, field list,
+// map, attachments) -- deliberately more than the 6px used *within* a
+// section (see .kashef-chat-approval-field-list) so different kinds of
+// content read as separate groups instead of one flat, evenly-packed list.
 .kashef-chat-approval-fields {
 	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.kashef-chat-approval-field-list {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
@@ -849,6 +859,7 @@
 
 .kashef-chat-approval-field-row {
 	display: flex;
+	align-items: baseline;
 	gap: 8px;
 	font-size: 12px;
 }
@@ -901,6 +912,9 @@
 	opacity: 0.75;
 }
 
+// Same 4px "caption -> content" gap as .kashef-chat-approval-attachment-item
+// (label directly above its own visual content) -- kept identical between
+// the two rather than picking a different value for a merely similar case.
 .kashef-chat-approval-map {
 	display: flex;
 	flex-direction: column;
@@ -1069,11 +1083,15 @@
 	letter-spacing: 0.02em;
 }
 
+// Same 8px rhythm as the card's own outer sections (header/title/fields/
+// extra/actions/more-btn) -- so multiple blocks within $extra (a map per
+// Geolocation field, the attachments section) read at the same visual
+// tier as everything else in the card, rather than a smaller nested gap.
 .kashef-chat-doc-card-fields,
 .kashef-chat-doc-card-extra {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 8px;
 
 	&:empty {
 		display: none;
@@ -1087,6 +1105,14 @@
 .kashef-chat-doc-card > .kashef-chat-approval-actions {
 	padding: 0;
 	margin-top: 0;
+}
+
+// Same 4px "caption -> content" gap as .kashef-chat-approval-map/
+// -attachment-item (label directly above its own visual content).
+.kashef-chat-doc-card-map {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
 }
 
 .kashef-chat-doc-card-map-tile-wrap {

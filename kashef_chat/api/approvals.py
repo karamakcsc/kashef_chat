@@ -151,17 +151,58 @@ def _select_summary_fields(doc):
 	return fields, geolocation_fields, image_fields
 
 
+def _list_open_actionable_rows():
+	"""Workflow Action's own `status="Open"` + Frappe's permission-query
+	scoping (role intersects `permitted_roles`) is necessary but not
+	sufficient for "the current user can actually do something about this
+	right now": `permitted_roles` is the *coarse* set of roles allowed on a
+	transition, computed once when the row was created, but
+	`get_transitions()` additionally re-checks each transition's own
+	`condition` (a per-transition rule that can fail even when the role
+	matches -- e.g. "only if grand_total > 1000") against the document's
+	*current* data, and only reflects the document's real current state
+	(a stale Open row left over from an earlier point in a multi-step
+	workflow would otherwise still show up even though the document has
+	already moved past it). So each candidate row is cross-checked against
+	a fresh get_transitions() call and dropped if that comes back empty --
+	which also naturally excludes documents that are already in a
+	terminal/approved state with nothing left to do, since a terminal
+	state has no outgoing transitions for anyone.
+	"""
+	rows = frappe.get_list(
+		WORKFLOW_ACTION_DOCTYPE,
+		filters={"status": "Open"},
+		fields=["name", "reference_doctype", "reference_name", "workflow_state", "creation", "modified"],
+		order_by="creation desc",
+		limit_page_length=100,
+	)
+
+	actionable = []
+	for row in rows:
+		try:
+			doc = frappe.get_doc(row.reference_doctype, row.reference_name)
+			doc.check_permission("read")
+		except (frappe.PermissionError, frappe.DoesNotExistError):
+			continue
+		if get_transitions(doc):
+			actionable.append(row)
+	return actionable
+
+
 @frappe.whitelist()
 def list_approvals(status="Open"):
 	_check_access()
 	if status not in ("Open", "Completed"):
 		frappe.throw(_("Invalid status"))
 
+	if status == "Open":
+		return _list_open_actionable_rows()
+
 	return frappe.get_list(
 		WORKFLOW_ACTION_DOCTYPE,
-		filters={"status": status},
+		filters={"status": "Completed"},
 		fields=["name", "reference_doctype", "reference_name", "workflow_state", "creation", "modified"],
-		order_by="creation desc" if status == "Open" else "modified desc",
+		order_by="modified desc",
 		limit_page_length=100,
 	)
 
@@ -169,12 +210,10 @@ def list_approvals(status="Open"):
 @frappe.whitelist()
 def get_pending_count():
 	_check_access()
-	# get_list (not get_all/db.count) so Workflow Action's own permission
-	# query conditions actually apply -- db.count runs a raw SQL count that
-	# bypasses permission hooks entirely.
-	return len(
-		frappe.get_list(WORKFLOW_ACTION_DOCTYPE, filters={"status": "Open"}, pluck="name", limit_page_length=0)
-	)
+	# Same actionable filter as list_approvals("Open") -- otherwise the
+	# header badge could show a number that doesn't match what the list
+	# actually displays once opened.
+	return len(_list_open_actionable_rows())
 
 
 @frappe.whitelist()
