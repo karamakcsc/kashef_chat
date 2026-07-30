@@ -14,8 +14,11 @@ conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
 with transcription, rich reply rendering (tables/charts with export to
-PDF/Excel/email and save-to-dashboard), and a **Collaborate** menu for
-plain internal messaging alongside the AI assistant:
+PDF/Excel/email and save-to-dashboard, `<open_document>` references
+rendered as a real inline document card — icon/status/fields/Geolocation
+map/Signature images/actions/"More details", not raw tag text or a plain
+link), and a **Collaborate** menu for plain internal messaging alongside
+the AI assistant:
 
 - **Chats** — Direct/Group/Public rooms with attachments (images render
   inline, other files as a download chip), a live "X is typing…"
@@ -141,7 +144,14 @@ Upgrading from an older install: a migration patch runs automatically on
 `bench migrate` and converts any existing 1:1 messages into the new
 room-based model with no data loss (verified against real data before
 this was shipped — see `INTEGRATION_NOTES.md`). The old storage is left
-in place afterward rather than deleted.
+in place afterward rather than deleted. A second patch also runs
+automatically to fix `Kashef Chat Settings.system_prompt` if it was
+silently corrupted by the old `Text Editor` fieldtype (rich-text editors
+strip/escape the `<tag>`-style instructions this prompt depends on on
+every save) — see `INTEGRATION_NOTES.md` for the full story; nothing
+manual is needed, but if the assistant seems to be improvising its own
+`<open_document>`/`<chart>` tag format instead of the documented one, that
+corruption is the first thing to check.
 
 ### Contributing
 

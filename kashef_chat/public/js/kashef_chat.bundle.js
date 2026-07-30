@@ -6,7 +6,19 @@
 // behave the same on both clients.
 (function () {
 	const CHART_TAG_RX = /<chart>([\s\S]*?)<\/chart>/i;
-	const OPEN_DOC_RX = /<open_document\s+doctype="([^"]+)"\s+docname="([^"]+)"\s*\/?>/gi;
+	// Matches the *tag itself* regardless of attribute order/spelling -- the
+	// attributes are parsed separately (see parse_open_document_attrs) so a
+	// reply is never left with a raw, unhandled <open_document ...> string
+	// visible in the chat bubble just because the model emitted a
+	// differently-shaped (but still parseable) variant. Confirmed necessary
+	// in practice: real replies have emitted `name="Doctype/Docname"` (borrowed
+	// from the FAC get_document(doctype, name) tool's own parameter name)
+	// instead of the documented doctype=/docname= pair, which the old strict
+	// regex silently failed to match at all.
+	const OPEN_DOC_TAG_RX = /<open_document\b([^>]*?)\/?>/gi;
+	const OPEN_DOC_DOCTYPE_ATTR_RX = /\bdoctype\s*=\s*"([^"]*)"/i;
+	const OPEN_DOC_DOCNAME_ATTR_RX = /\bdocname\s*=\s*"([^"]*)"/i;
+	const OPEN_DOC_NAME_ATTR_RX = /\bname\s*=\s*"([^"]*)"/i;
 	const DATA_IMG_RX = /data:image\/(?:png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]{100,}/gi;
 	const RTL_RANGE = [0x0590, 0x08ff];
 	const MAX_INPUT_HEIGHT = 96; // ~4 lines
@@ -2461,13 +2473,7 @@
 	}
 
 	function open_approval_form_in_new_tab() {
-		const doctype = state.approvals.current_doctype;
-		const docname = state.approvals.current_docname;
-		frappe
-			.call({ method: "kashef_chat.api.approvals.get_document_form_url", args: { doctype, docname } })
-			.then((r) => {
-				if (r.message) window.open(r.message, "_blank");
-			});
+		open_document_form_url(state.approvals.current_doctype, state.approvals.current_docname);
 	}
 
 	// Keyword match only decides *emphasis* (primary pill vs. plain outline
@@ -2512,8 +2518,46 @@
 			.call({ method: "kashef_chat.api.approvals.get_document_actions", args: { doctype, docname } })
 			.then((r) => {
 				if (state.approvals.current_doctype !== doctype || state.approvals.current_docname !== docname) return;
-				render_approval_actions($actions, r.message || {});
+				render_approval_actions($actions, r.message || {}, doctype, docname, (info) => {
+					if (state.approvals.current_doctype !== doctype || state.approvals.current_docname !== docname) return;
+					// Amending creates a new draft doc -- jump straight to
+					// viewing that one rather than reloading the now-
+					// cancelled original.
+					if (info && info.action === "amend" && info.new_docname) {
+						open_approval_detail(doctype, info.new_docname);
+					} else {
+						load_approval_detail();
+					}
+				});
 			});
+	}
+
+	// Shared by the Approvals Document Viewer and the chat's inline document
+	// card (render_document_card) -- plain label/value rows, no special
+	// formatting needed either place.
+	function append_field_rows($container, rows) {
+		rows.forEach((row) => {
+			if (!row.value) return;
+			const $row = $('<div class="kashef-chat-approval-field-row"></div>');
+			$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
+			$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
+			$container.append($row);
+		});
+	}
+
+	// Shared by the same two callers -- Signature/base64-image fields as
+	// real <img> elements in a dedicated section, not raw base64 text.
+	function append_image_attachments($container, imageFields) {
+		if (!imageFields || !imageFields.length) return;
+		const $section = $('<div class="kashef-chat-approval-attachments"></div>');
+		$('<div class="kashef-chat-approval-attachments-title"></div>').text(__("Attachments")).appendTo($section);
+		imageFields.forEach((img) => {
+			const $item = $('<div class="kashef-chat-approval-attachment-item"></div>');
+			$('<div class="kashef-chat-approval-field-label"></div>').text(img.label).appendTo($item);
+			$("<img>").attr("src", img.value).addClass("kashef-chat-approval-attachment-image").appendTo($item);
+			$section.append($item);
+		});
+		$container.append($section);
 	}
 
 	function render_approval_fields($fields, summary) {
@@ -2535,21 +2579,20 @@
 			$fields.append($banner);
 		}
 
-		[
-			{ label: __("Owner"), value: summary.owner },
-			{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
-		]
-			.concat(summary.fields || [])
-			.forEach((row) => {
-				if (!row.value) return;
-				const $row = $('<div class="kashef-chat-approval-field-row"></div>');
-				$('<span class="kashef-chat-approval-field-label"></span>').text(row.label).appendTo($row);
-				$('<span class="kashef-chat-approval-field-value"></span>').text(row.value).appendTo($row);
-				$fields.append($row);
-			});
+		append_field_rows(
+			$fields,
+			[
+				{ label: __("Owner"), value: summary.owner },
+				{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
+			].concat(summary.fields || [])
+		);
 
 		// Geolocation -- a simple OpenStreetMap embed (no API key needed,
 		// unlike Google's static maps) rather than raw GeoJSON or nothing.
+		// (The chat's inline document card renders this differently -- a map
+		// tile image + "Open in Google Maps" link, see render_doc_card_map --
+		// intentionally not unified with this iframe embed, which is specific
+		// to the Approvals Document Viewer's own layout.)
 		(summary.geolocation_fields || []).forEach((geo) => {
 			const $wrap = $('<div class="kashef-chat-approval-map"></div>');
 			$('<div class="kashef-chat-approval-field-label"></div>').text(geo.label).appendTo($wrap);
@@ -2564,19 +2607,7 @@
 			$fields.append($wrap);
 		});
 
-		// Signature/base64-image fields -- rendered as real images in a
-		// dedicated section, not dumped as base64 text or dropped.
-		if ((summary.image_fields || []).length) {
-			const $section = $('<div class="kashef-chat-approval-attachments"></div>');
-			$('<div class="kashef-chat-approval-attachments-title"></div>').text(__("Attachments")).appendTo($section);
-			summary.image_fields.forEach((img) => {
-				const $item = $('<div class="kashef-chat-approval-attachment-item"></div>');
-				$('<div class="kashef-chat-approval-field-label"></div>').text(img.label).appendTo($item);
-				$("<img>").attr("src", img.value).addClass("kashef-chat-approval-attachment-image").appendTo($item);
-				$section.append($item);
-			});
-			$fields.append($section);
-		}
+		append_image_attachments($fields, summary.image_fields);
 	}
 
 	// Both branches (workflow transitions vs. docstatus actions) end up
@@ -2590,12 +2621,19 @@
 		amend: "kashef_chat.api.approvals.amend_document",
 	};
 
-	function render_approval_actions($actions, data) {
+	// Explicit doctype/docname (not read from state.approvals) so this is
+	// safely reusable from the chat's inline document card, which can show
+	// several different documents at once in the same thread -- none of
+	// them should be able to read or clobber the Approvals screen's own
+	// "current document" state, or each other's.
+	function render_approval_actions($actions, data, doctype, docname, onDone) {
 		$actions.empty();
 		const items = data.has_workflow ? data.transitions : data.docstatus_actions;
 		if (!items || !items.length) {
 			$actions.append(
-				$('<div class="kashef-chat-history-empty"></div>').text(__("No actions available to you right now."))
+				$('<div class="kashef-chat-approval-locked"></div>')
+					.append(frappe.utils.icon("lock", "sm"))
+					.append($("<span></span>").text(__("No actions available for your role")))
 			);
 			return;
 		}
@@ -2610,45 +2648,42 @@
 				.text(label);
 			$btn.on("click", () => {
 				if (data.has_workflow) {
-					confirm_approval_action(item.action);
+					confirm_approval_action(doctype, docname, item.action, onDone);
 				} else {
-					confirm_docstatus_action(item.action, label);
+					confirm_docstatus_action(doctype, docname, item.action, label, onDone);
 				}
 			});
 			$actions.append($btn);
 		});
 	}
 
-	function confirm_approval_action(action) {
-		const doctype = state.approvals.current_doctype;
-		const docname = state.approvals.current_docname;
+	function confirm_approval_action(doctype, docname, action, onDone) {
 		frappe.confirm(__('Apply "{0}" to this document?', [action]), () => {
 			frappe
 				.call({ method: "kashef_chat.api.approvals.apply_action", args: { doctype, docname, action } })
 				.then(() => {
-					load_approval_detail();
 					refresh_approvals_badge();
+					if (onDone) onDone({ action: "workflow" });
 				});
 		});
 	}
 
-	function confirm_docstatus_action(action, label) {
-		const doctype = state.approvals.current_doctype;
-		const docname = state.approvals.current_docname;
+	function confirm_docstatus_action(doctype, docname, action, label, onDone) {
 		frappe.confirm(__("{0} this document?", [label]), () => {
 			frappe
 				.call({ method: DOCSTATUS_ACTION_METHODS[action], args: { doctype, docname } })
 				.then((r) => {
-					// Amending creates a new draft doc -- jump straight to
-					// viewing that one rather than reloading the now-
-					// cancelled original.
-					if (action === "amend" && r.message && r.message.new_docname) {
-						open_approval_detail(doctype, r.message.new_docname);
-					} else {
-						load_approval_detail();
-					}
+					if (onDone) onDone({ action, new_docname: r.message && r.message.new_docname });
 				});
 		});
+	}
+
+	function open_document_form_url(doctype, docname) {
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_form_url", args: { doctype, docname } })
+			.then((r) => {
+				if (r.message) window.open(r.message, "_blank");
+			});
 	}
 
 	// Live "added"/"resolved" push from kashef_chat.approvals.notifications
@@ -3249,8 +3284,60 @@
 
 	const MAX_CHART_STRIP_PASSES = 5;
 
+	// Parses one <open_document ...> tag's attribute string into
+	// {doctype, docname}, tolerating both the documented shape
+	// (doctype="X" docname="Y", in either order) and a fallback shape
+	// actually seen in real replies: a single name="Doctype/Docname"
+	// attribute. Returns null if neither shape yields both parts.
+	function parse_open_document_attrs(attrString) {
+		const doctypeMatch = OPEN_DOC_DOCTYPE_ATTR_RX.exec(attrString);
+		const docnameMatch = OPEN_DOC_DOCNAME_ATTR_RX.exec(attrString);
+		if (doctypeMatch && docnameMatch && doctypeMatch[1] && docnameMatch[1]) {
+			return { doctype: doctypeMatch[1], docname: docnameMatch[1] };
+		}
+
+		const nameMatch = OPEN_DOC_NAME_ATTR_RX.exec(attrString);
+		const slash = nameMatch ? nameMatch[1].indexOf("/") : -1;
+		if (slash > 0) {
+			return { doctype: nameMatch[1].slice(0, slash), docname: nameMatch[1].slice(slash + 1) };
+		}
+
+		return null;
+	}
+
+	// Finds every <open_document> tag in the raw reply text, in order,
+	// regardless of which attribute shape each one uses.
+	function extract_open_documents(text) {
+		const docs = [];
+		const rx = new RegExp(OPEN_DOC_TAG_RX.source, "gi");
+		let m;
+		while ((m = rx.exec(text)) !== null) {
+			const parsed = parse_open_document_attrs(m[1]);
+			if (parsed) {
+				docs.push({
+					doctype: parsed.doctype,
+					docname: parsed.docname,
+					start: m.index,
+					end: m.index + m[0].length,
+				});
+			}
+		}
+		return docs;
+	}
+
 	function render_rich_content($container, text) {
 		let working = text;
+
+		// Stripped (and rendered as a rich card, see below) before any other
+		// processing -- these must never reach render_text_segment/render_table
+		// as visible text, unlike everything else in this function which is
+		// about *finding* content to render specially while leaving the rest
+		// of the text alone.
+		const openDocs = extract_open_documents(working);
+		for (let i = openDocs.length - 1; i >= 0; i--) {
+			working = working.slice(0, openDocs[i].start) + working.slice(openDocs[i].end);
+		}
+
 		const chart = extract_chart(working);
 		if (chart) {
 			working = working.slice(0, chart.start) + working.slice(chart.end);
@@ -3297,6 +3384,146 @@
 		flushTable();
 
 		if (chart) render_chart($container, chart.json);
+
+		openDocs.forEach((doc) => render_document_card($container, doc.doctype, doc.docname));
+	}
+
+	// ------------------------------------------------------ inline document card
+
+	// Renders <open_document> as a real rich card in the chat thread --
+	// mirrors the mobile app's own document card layout -- instead of the
+	// raw tag text or a plain link. Reuses the exact same Pending Approvals
+	// backend endpoints (kashef_chat.api.approvals) the Document Viewer
+	// screen already uses, so field selection/priority, workflow-state
+	// resolution, and action permission-checking all come from one place,
+	// not a second implementation. See DOCSTATUS_ACTION_METHODS,
+	// render_approval_actions, append_field_rows/append_image_attachments,
+	// classify_workflow_state, and APPROVAL_PRIMARY_ACTION_RX above -- all
+	// shared with the Approvals screen.
+	function classify_docstatus(docstatus) {
+		if (docstatus === 1) return "approved";
+		if (docstatus === 2) return "rejected";
+		return "pending";
+	}
+
+	function docstatus_label(docstatus) {
+		return { 0: __("Draft"), 1: __("Submitted"), 2: __("Cancelled") }[docstatus] || "";
+	}
+
+	// Standard slippy-map tile math -- one real OSM tile image (no API key,
+	// unlike Google's static maps) plus the pin's exact pixel position
+	// within it, so a CSS-positioned marker lines up with the real
+	// coordinate rather than just showing "a map somewhere nearby".
+	function osm_tile_info(lat, lng, zoom) {
+		const n = Math.pow(2, zoom);
+		const xExact = ((lng + 180) / 360) * n;
+		const latRad = (lat * Math.PI) / 180;
+		const yExact = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+		const xtile = Math.floor(xExact);
+		const ytile = Math.floor(yExact);
+		return {
+			url: "https://tile.openstreetmap.org/" + zoom + "/" + xtile + "/" + ytile + ".png",
+			pxX: (xExact - xtile) * 256,
+			pxY: (yExact - ytile) * 256,
+		};
+	}
+
+	function render_doc_card_map($container, geo) {
+		const $wrap = $('<div class="kashef-chat-doc-card-map"></div>');
+		$('<div class="kashef-chat-approval-field-label"></div>').text(geo.label).appendTo($wrap);
+
+		const tile = osm_tile_info(geo.lat, geo.lng, 15);
+		const $tileWrap = $('<div class="kashef-chat-doc-card-map-tile-wrap"></div>');
+		$("<img>").attr("src", tile.url).addClass("kashef-chat-doc-card-map-tile").appendTo($tileWrap);
+		$(frappe.utils.icon("map-pin", "sm"))
+			.addClass("kashef-chat-doc-card-map-pin")
+			.css({ left: tile.pxX + "px", top: tile.pxY + "px" })
+			.appendTo($tileWrap);
+		$wrap.append($tileWrap);
+
+		$("<a>")
+			.addClass("kashef-chat-doc-card-map-link")
+			.attr({ href: "https://www.google.com/maps?q=" + geo.lat + "," + geo.lng, target: "_blank", rel: "noopener" })
+			.text(__("Open in Google Maps"))
+			.appendTo($wrap);
+
+		$container.append($wrap);
+	}
+
+	function render_document_card_summary($header, $fields, $extra, summary) {
+		const category = summary.workflow_state ? classify_workflow_state(summary.workflow_state) : classify_docstatus(summary.docstatus);
+		const statusText = summary.workflow_state || docstatus_label(summary.docstatus);
+		$header
+			.find(".kashef-chat-doc-card-status")
+			.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category)
+			.text(statusText);
+
+		$fields.empty();
+		append_field_rows(
+			$fields,
+			[
+				{ label: __("Owner"), value: summary.owner },
+				{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
+			].concat(summary.fields || [])
+		);
+
+		$extra.empty();
+		(summary.geolocation_fields || []).forEach((geo) => render_doc_card_map($extra, geo));
+		append_image_attachments($extra, summary.image_fields);
+	}
+
+	function load_document_card(doctype, docname, $header, $fields, $extra, $actions) {
+		$fields.empty().append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
+		$extra.empty();
+		$actions.empty();
+
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
+			.then((r) => render_document_card_summary($header, $fields, $extra, r.message || {}));
+
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_actions", args: { doctype, docname } })
+			.then((r) => {
+				render_approval_actions($actions, r.message || {}, doctype, docname, (info) => {
+					if (info && info.action === "amend" && info.new_docname) {
+						$header.find(".kashef-chat-doc-card-title").text(info.new_docname);
+						load_document_card(doctype, info.new_docname, $header, $fields, $extra, $actions);
+					} else {
+						load_document_card(doctype, docname, $header, $fields, $extra, $actions);
+					}
+				});
+			});
+	}
+
+	function render_document_card($container, doctype, docname) {
+		const $card = $('<div class="kashef-chat-doc-card"></div>');
+		const $header = $(
+			'<div class="kashef-chat-doc-card-header">' +
+				'<div class="kashef-chat-doc-card-icon"></div>' +
+				'<div class="kashef-chat-doc-card-title-wrap">' +
+					'<div class="kashef-chat-doc-card-title"></div>' +
+					'<div class="kashef-chat-doc-card-subtitle"></div>' +
+				"</div>" +
+				'<span class="kashef-chat-doc-card-status"></span>' +
+			"</div>"
+		);
+		$header.find(".kashef-chat-doc-card-icon").html(frappe.utils.icon("file-text", "sm"));
+		$header.find(".kashef-chat-doc-card-title").text(docname);
+		$header.find(".kashef-chat-doc-card-subtitle").text(doctype);
+
+		const $detailsTitle = $('<div class="kashef-chat-doc-card-section-title"></div>').text(__("Document Details"));
+		const $fields = $('<div class="kashef-chat-doc-card-fields"></div>');
+		const $extra = $('<div class="kashef-chat-doc-card-extra"></div>');
+		const $actions = $('<div class="kashef-chat-approval-actions"></div>');
+		const $moreBtn = $('<button class="kashef-chat-doc-card-more-btn"></button>')
+			.append(frappe.utils.icon("external-link", "sm", "", "", "current-color", true))
+			.append($("<span></span>").text(__("More details")));
+		$moreBtn.on("click", () => open_document_form_url(doctype, docname));
+
+		$card.append($header, $detailsTitle, $fields, $extra, $actions, $moreBtn);
+		$container.append($card);
+
+		load_document_card(doctype, docname, $header, $fields, $extra, $actions);
 	}
 
 	function render_text_segment($container, text) {
@@ -3323,43 +3550,25 @@
 	function render_text_with_links($parent, text) {
 		if (!text) return;
 
-		// Two independent regexes (open_document tags, **bold** spans) merged
-		// into one ordered pass so either can appear anywhere in the text --
-		// still built from text nodes / .text(), never raw HTML, so this stays
-		// safe against injection regardless of what the LLM or a document name
-		// contains.
+		// open_document tags are handled entirely upstream now (extracted and
+		// stripped in render_rich_content, rendered as a rich card rather than
+		// an inline link -- see render_document_card) -- this only ever sees
+		// **bold** spans by the time it runs. Still built from text nodes /
+		// .text(), never raw HTML, so this stays safe against injection
+		// regardless of what the LLM's reply contains.
 		const matches = [];
-		const docRx = new RegExp(OPEN_DOC_RX.source, "gi");
 		const boldRx = new RegExp(BOLD_RX.source, "g");
 		let m;
-		while ((m = docRx.exec(text)) !== null) {
-			matches.push({ index: m.index, length: m[0].length, type: "doc", doctype: m[1], docname: m[2] });
-		}
 		while ((m = boldRx.exec(text)) !== null) {
-			matches.push({ index: m.index, length: m[0].length, type: "bold", text: m[1] });
+			matches.push({ index: m.index, length: m[0].length, text: m[1] });
 		}
-		matches.sort((a, b) => a.index - b.index);
 
 		let lastIndex = 0;
 		matches.forEach((match) => {
 			if (match.index < lastIndex) return; // overlapping match, skip
 			const before = text.slice(lastIndex, match.index);
 			if (before) $parent.append(document.createTextNode(before));
-
-			if (match.type === "doc") {
-				$parent.append(
-					$("<a>")
-						.addClass("kashef-chat-doc-link")
-						.attr("href", "#")
-						.text(match.docname)
-						.on("click", (e) => {
-							e.preventDefault();
-							frappe.set_route("Form", match.doctype, match.docname);
-						})
-				);
-			} else {
-				$parent.append($("<strong>").text(match.text));
-			}
+			$parent.append($("<strong>").text(match.text));
 			lastIndex = match.index + match.length;
 		});
 		const rest = text.slice(lastIndex);

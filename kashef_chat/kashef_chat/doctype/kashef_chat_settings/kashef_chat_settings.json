@@ -47,8 +47,9 @@
    "label": "Max Agent Iterations"
   },
   {
+   "description": "Plain text, not rich text -- this prompt embeds pseudo-XML instructions (<open_document>, <chart>, etc.) that a rich-text/HTML field would silently strip or escape on every save.",
    "fieldname": "system_prompt",
-   "fieldtype": "Text Editor",
+   "fieldtype": "Code",
    "label": "System Prompt"
   },
   {

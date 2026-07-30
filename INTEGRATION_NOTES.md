@@ -1873,3 +1873,122 @@ live.
   against the same real `Lima Document` record, which has two real
   `Signature` fields (`cfo`/`ceo`) with real base64 PNG data -- both
   detected and returned correctly.
+
+## Bug: `<open_document>` visible as raw text, fields dumped as prose
+
+A real reply against the "Lima Document 101" case showed the literal text
+`<open_document name="Lima Document/101" />` in the chat bubble, followed
+by a bulleted plain-text field dump and a question asking the user to
+choose between opening it / downloading images / raw JSON. Root-caused to
+two independent bugs, not one -- fixing only the obvious one (the regex)
+would not have fixed the reported behavior on this site.
+
+### Root cause 1 (the real one): the live system prompt was silently corrupted
+
+`Kashef Chat Settings.system_prompt` was a `"Text Editor"` (rich-text/HTML)
+fieldtype. Any time that Single doctype was opened and saved in the Desk UI
+-- even without touching this field, since a Single-doctype save re-saves
+every field -- the rich-text editor's HTML sanitizer silently stripped
+every `<tag>`-shaped instruction the prompt depends on
+(`<open_document ...>`, `<chart>`, `<exact_name>`, etc.) and escaped `&` to
+`&amp;`. No error, no warning, nothing visibly wrong in the Desk UI itself.
+
+Confirmed by diffing the live DB value against the file's `DEFAULT_SYSTEM_PROMPT`
+(byte-for-byte, not assumed): every occurrence of `<open_document`,
+`<chart>`, and `&` in the stored prompt was gone or escaped. **The model
+had never actually been shown the correct tag format at all** -- it wasn't
+disobeying an instruction, the instruction had been silently deleted out
+from under it. That's exactly why it improvised `name="Doctype/Docname"`,
+almost certainly by analogy with the FAC `get_document(doctype=X, name=Y)`
+tool call it had just made (whose own parameter really is called `name`).
+
+Fixed at the source, not just patched around: `system_prompt`'s fieldtype
+changed from `Text Editor` to `Code` (plain text, no HTML processing) in
+`kashef_chat_settings.json`, plus a new migration patch
+(`patches/v0_3/fix_system_prompt_corruption.py`, added to `patches.txt`)
+that resets the field to the current `DEFAULT_SYSTEM_PROMPT` if it's
+missing the literal substring `"<open_document"` -- a reliable corruption
+signal, since every legitimate kashef_chat prompt documents that tag, so
+its absence means either this exact corruption happened or the field is
+empty, never a real customization worth preserving. Verified live on this
+site: fieldtype is now `Code`, and the stored prompt is now a byte-for-byte
+match with `DEFAULT_SYSTEM_PROMPT`.
+
+The prompt text itself was also strengthened (defense in depth, since a
+system prompt is never a 100%-reliable control on its own): the
+`OPEN_DOCUMENT TAG` section now explicitly calls out the `name=` vs.
+`docname=` distinction with the exact wrong form as a named example, and
+states plainly that once the tag is embedded, the card already shows every
+field/action -- so the reply must not also re-list fields as prose or ask
+the user to pick a viewing mode. Added at both the tag-format section and
+right where `get_document(doctype=X, name=...)` is first introduced, so the
+`name=`/`docname=` confusion is addressed at its actual source, not just
+downstream.
+
+### Root cause 2: the tag parser was too strict to matter for messy input anyway
+
+Independent of the corruption above, `OPEN_DOC_RX` only matched the exact
+literal shape `<open_document doctype="X" docname="Y"/>` (that attribute
+order, those exact names) -- any other shape, including the real
+`name="Doctype/Docname"` variant that actually got produced, silently fell
+through to plain text with no interception at all. Replaced with
+`OPEN_DOC_TAG_RX` (matches the tag itself, any attributes) +
+`parse_open_document_attrs()` (accepts `doctype=`/`docname=` in either
+order, and falls back to splitting a single `name="Doctype/Docname"`
+attribute on its first `/`) -- verified directly in Node (outside the
+Desk/browser entirely) against the exact reported tag, the documented
+canonical form, reversed attribute order, multiple tags in one reply, and
+a malformed tag with no usable attributes (correctly yields nothing rather
+than throwing).
+
+### Fix: `<open_document>` now renders as a real inline card, not a link or raw text
+
+`render_rich_content()` extracts and strips every `<open_document>` tag
+from the reply text *before* any other processing (table/text/chart
+splitting), then appends one `render_document_card()` per tag -- mirroring
+how `<chart>` is already extracted/stripped/rendered separately, rather
+than as an inline element within the text flow. The old inline
+`.kashef-chat-doc-link` (`frappe.set_route` on click) is removed entirely,
+not left as dead code -- it's fully superseded now that the tag never
+reaches `render_text_with_links` as visible text at all.
+
+The card reuses the exact same `kashef_chat.api.approvals` endpoints the
+Pending Approvals Document Viewer already uses (`get_document_summary`,
+`get_document_actions`, `get_document_form_url`) -- one field-selection/
+workflow-state/action-permission implementation, not two. To make that
+safe, `render_approval_actions`/`confirm_approval_action`/
+`confirm_docstatus_action` were refactored to take an explicit
+`doctype`/`docname`/`onDone` rather than implicitly reading
+`state.approvals.current_doctype/current_docname` -- necessary since the
+chat thread can show several different document cards at once, none of
+which should be able to read or clobber the Approvals screen's (or each
+other's) "current document" state. `append_field_rows`/
+`append_image_attachments` were similarly extracted so the plain field
+rows and Signature/image rendering are shared, not duplicated, between the
+Approvals screen and this card.
+
+Card layout (verified against the real "Lima Document 101" case end to
+end -- backend calls directly, since this environment has no browser to
+click through): header (`file-text` icon in the same blue squircle chip as
+Collaborate/Approvals row icons, docname as the main title, doctype as
+subtitle), a status pill colored by category (reusing
+`classify_workflow_state`, plus a new `classify_docstatus` fallback for a
+doctype with no workflow -- verified: real state "Approved" correctly
+categorized "approved"/green), a "Document Details" section (same
+skip-list/priority-ordered fields as the Approvals screen -- verified:
+`Date`/`Document No`/`Active` surfaced, `name`/`owner`/`workflow_state`/
+`idx` correctly excluded), Geolocation as a real map tile image (not the
+Approvals screen's iframe embed -- deliberately different here per the
+spec's own wording, "an actual map tile image"; computed via standard
+slippy-map tile math so a CSS-positioned pin lines up with the exact
+coordinate, not just "some tile nearby") with an "Open in Google Maps"
+link (`google.com/maps?q=lat,lng`, no API key needed) below it, an
+Attachments section rendering Signature fields as real `<img>`s (verified:
+real `CFO`/`CEO` signature PNGs, not "image present" text), an action bar
+(workflow transitions or docstatus actions, reusing the same emphasis
+heuristic as the Approvals screen) that now shows a locked bar with a lock
+icon reading "No actions available for your role" instead of silently
+having no bar at all when there's nothing to do (verified: the real
+document's "Approved" state has no further transition available to
+Administrator, correctly renders the locked bar) -- and the existing
+"More details" button, unchanged, reusing `get_document_form_url`.

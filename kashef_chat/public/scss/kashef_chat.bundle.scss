@@ -464,7 +464,8 @@
 // (31.25%, matching Desk's own module-icon radius) and the same Desk
 // module-icon blue, so only the glyph inside varies between rows instead of
 // each row having its own ad-hoc color.
-.kashef-chat-collab-row-icon {
+.kashef-chat-collab-row-icon,
+.kashef-chat-doc-card-icon {
 	width: 28px;
 	height: 28px;
 	border-radius: 31.25%;
@@ -969,6 +970,182 @@
 	}
 }
 
+// Shown instead of an empty action bar when the current user's role permits
+// no transition -- explains *why* there's nothing to do rather than just
+// omitting the bar silently.
+.kashef-chat-approval-locked {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--text-muted);
+	width: 100%;
+
+	.icon {
+		width: 14px;
+		height: 14px;
+		stroke: var(--text-muted);
+		flex-shrink: 0;
+	}
+}
+
+// --------------------------------------------------- inline document card
+
+// <open_document> rendered as a real card in the chat thread (mirrors the
+// mobile app's own document card) instead of the raw tag text or a plain
+// link -- see render_document_card in the JS bundle. Sits as its own
+// block-level element, not inline with the surrounding message text.
+.kashef-chat-doc-card {
+	align-self: flex-start;
+	max-width: 100%;
+	width: 280px;
+	margin-top: 6px;
+	padding: 10px;
+	border: 1px solid var(--border-color);
+	background: var(--card-bg, var(--control-bg));
+	border-radius: 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.kashef-chat-doc-card-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.kashef-chat-doc-card-title-wrap {
+	flex: 1;
+	min-width: 0;
+}
+
+.kashef-chat-doc-card-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-color);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.kashef-chat-doc-card-subtitle {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+// Colored by workflow state/docstatus (see classify_workflow_state /
+// classify_docstatus) -- same amber/green/red theme-token pairs already
+// established for the Approvals Document Viewer's state banner, not new
+// hardcoded colors.
+.kashef-chat-doc-card-status {
+	flex-shrink: 0;
+	font-size: 10px;
+	font-weight: 600;
+	padding: 2px 8px;
+	border-radius: 999px;
+}
+
+.kashef-chat-doc-card-status-pending {
+	background: var(--bg-light-yellow, #fdf3d8);
+	color: var(--text-on-yellow, #8a5a00);
+}
+
+.kashef-chat-doc-card-status-approved {
+	background: var(--bg-green, #e4f5e9);
+	color: var(--text-on-green, #16794c);
+}
+
+.kashef-chat-doc-card-status-rejected {
+	background: var(--alert-bg-danger, #fdd);
+	color: var(--alert-text-danger, #a11);
+}
+
+.kashef-chat-doc-card-section-title {
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--text-muted);
+	text-transform: uppercase;
+	letter-spacing: 0.02em;
+}
+
+.kashef-chat-doc-card-fields,
+.kashef-chat-doc-card-extra {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+
+	&:empty {
+		display: none;
+	}
+}
+
+// .kashef-chat-approval-actions is reused as-is for its flex/gap/button
+// styling, but its own padding/margin-top are tuned for sitting at the
+// bottom of the full-screen Approvals view, not a compact 280px card
+// that already provides its own consistent padding.
+.kashef-chat-doc-card > .kashef-chat-approval-actions {
+	padding: 0;
+	margin-top: 0;
+}
+
+.kashef-chat-doc-card-map-tile-wrap {
+	position: relative;
+	width: 100%;
+	height: 140px;
+	overflow: hidden;
+	border-radius: 8px;
+	border: 1px solid var(--border-color);
+}
+
+.kashef-chat-doc-card-map-tile {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+// Positioned via inline left/top (exact pixel offset within the tile,
+// computed in osm_tile_info) -- red is a deliberate exception to this
+// app's usual blue accent, matching the universal map-pin color
+// convention rather than "AI chrome".
+.kashef-chat-doc-card-map-pin {
+	position: absolute;
+	transform: translate(-50%, -100%);
+	width: 20px;
+	height: 20px;
+	stroke: var(--red-500, #e03636);
+	fill: var(--red-500, #e03636);
+	pointer-events: none;
+}
+
+.kashef-chat-doc-card-map-link {
+	font-size: 12px;
+	color: var(--blue-500, #0289f7);
+	text-decoration: none;
+
+	&:hover {
+		text-decoration: underline;
+	}
+}
+
+.kashef-chat-doc-card-more-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 8px;
+	border-radius: 8px;
+	border: 1px solid var(--border-color);
+	background: transparent;
+	color: var(--text-color);
+	font-size: 12px;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--control-bg);
+	}
+}
+
 // -------------------------------------------------------- attachments (rooms)
 
 .kashef-chat-attachment-image-link {
@@ -1468,12 +1645,6 @@
 .kashef-chat-text {
 	white-space: pre-wrap;
 	word-break: break-word;
-}
-
-.kashef-chat-doc-link {
-	text-decoration: underline;
-	cursor: pointer;
-	color: inherit;
 }
 
 .kashef-chat-inline-image {
