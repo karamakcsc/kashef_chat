@@ -8,21 +8,56 @@ Important gotcha this module works around: Frappe's own workflow engine
 marks a Workflow Action "Completed" via a raw `frappe.qb.update(...).run()`
 call (see update_completed_workflow_actions_using_role in
 apps/frappe/frappe/workflow/doctype/workflow_action/workflow_action.py),
-which bypasses the Document/ORM layer entirely -- so `on_update` below,
-while correctly wired and exactly what was asked for, will NOT fire for the
-normal completion path Frappe itself uses today (confirmed by reading that
-function; a raw query-builder .run() never touches doc_events). after_insert
-IS reliable -- new Workflow Action rows are always created via a real
-`.insert()` (workflow_action.py's create_workflow_actions_for_roles).
+which bypasses the Document/ORM layer entirely -- so Workflow Action's own
+`on_update` (notify_resolved_pending_action below), while correctly wired,
+will NOT fire for the normal completion path Frappe itself uses today
+(confirmed by reading that function; a raw query-builder .run() never
+touches doc_events). after_insert IS reliable -- new Workflow Action rows
+are always created via a real `.insert()` (workflow_action.py's
+create_workflow_actions_for_roles).
 
-To make "removed from Pending" actually live rather than only firing in the
-rare case a Workflow Action happens to be saved through the ORM,
-api/approvals.py's apply_action() also calls notify_resolved() directly,
-right after a successful apply_workflow() call -- this reliably covers
-every action taken through kashef_chat itself. Actions taken through Desk's
-own native workflow UI (bypassing kashef_chat) still show correctly the
-next time the badge/list is refreshed, just not via an instant push --
-flagging this explicitly rather than claiming full realtime coverage.
+The actual reliable trigger for "removed from Pending, live" is
+on_workflow_document_saved -- a "*" (every doctype) doc_events hook on
+on_update/on_cancel/on_update_after_submit, i.e. the underlying document
+whose workflow_state just changed, not the Workflow Action record. This
+covers BOTH the path through kashef_chat's own apply_action()
+(api/approvals.py) and Frappe Desk's native workflow "Update" button --
+confirmed by reading apps/frappe/frappe/public/js/frappe/form/workflow.js:130,
+which calls the exact same whitelisted `frappe.model.workflow.apply_workflow`
+kashef_chat itself calls; there is no separate native code path to
+special-case, just one shared apply_workflow() that both funnel through.
+
+Why on_workflow_document_saved works even though Frappe completes the
+Workflow Action via a bypassing raw query: Frappe core registers its own
+`process_workflow_actions` (which does that raw update) on the exact same
+three events -- on_update/on_cancel/on_update_after_submit -- via a
+wildcard "*" doc_events hook in apps/frappe/frappe/hooks.py. Hook handlers
+for the same event run in app-install order (frappe.get_doc_hooks(),
+apps/frappe/frappe/__init__.py), and kashef_chat is always installed after
+frappe (confirmed via this bench's sites/apps.txt), so by the time
+kashef_chat's own "*" handler for the same event runs, Frappe's own
+completion has already happened -- it's safe to query Workflow Action for
+a freshly-"Completed" row at that point.
+
+Guard against double-firing: when the action went through kashef_chat's
+own apply_action(), that function sets doc.flags.kashef_chat_resolving
+before calling apply_workflow() -- since frappe.get_doc() returns the same
+Document instance unchanged when already given one (see
+apps/frappe/frappe/model/document.py's `_basedoc` singledispatch case),
+that flag is still visible on the identical doc object when
+on_workflow_document_saved fires during apply_workflow()'s internal
+save()/submit()/cancel() call, so it can skip and let apply_action()'s own
+explicit notify_resolved() call be the only one that fires.
+
+Verified against a disposable Lima Document (a lightweight custom doctype
+with an "All"-role workflow, already used for testing elsewhere in this
+project) going through both paths: calling
+frappe.model.workflow.apply_workflow() directly with no kashef_chat
+involvement at all (a faithful stand-in for Desk's native "Update" button,
+since it's the exact same RPC) correctly fired notify_resolved() exactly
+once; going through api/approvals.py's apply_action() also fired it
+exactly once, not twice -- confirming both the fix itself and the
+double-fire guard.
 """
 
 from urllib.parse import urlencode
@@ -122,14 +157,71 @@ def notify_new_pending_action(doc, method=None):
 def notify_resolved_pending_action(doc, method=None):
 	"""doc_events on_update on Workflow Action -- correct in principle, but
 	see this module's docstring for why it won't fire for the normal
-	completion path today; notify_resolved() below is the trigger
-	api/approvals.py's apply_action() actually relies on."""
+	completion path today; on_workflow_document_saved below (registered on
+	the underlying document, not this doctype) is the reliable trigger."""
 	try:
 		if doc.status == "Open":
 			return
 		notify_resolved(doc.reference_doctype, doc.reference_name)
 	except Exception:
 		frappe.log_error(title="Kashef Chat: pending approval notification error", message=frappe.get_traceback())
+
+
+def on_workflow_document_saved(doc, method=None):
+	"""doc_events "*" on_update/on_cancel/on_update_after_submit -- fires on
+	every document with an active workflow, for both kashef_chat's own
+	apply_action() and Frappe Desk's native workflow "Update" button (see
+	this module's docstring for why both funnel through the same
+	apply_workflow() call, and why this hook is guaranteed to run after
+	Frappe's own Workflow Action completion has already happened)."""
+	try:
+		if doc.flags.get("kashef_chat_resolving"):
+			# api/approvals.py's apply_action() already calls
+			# notify_resolved() itself right after this same apply_workflow()
+			# call returns -- skip here so the two don't double-fire.
+			return
+
+		from frappe.model.workflow import get_workflow_name, get_workflow_state_field
+
+		workflow_name = get_workflow_name(doc.doctype)
+		if not workflow_name:
+			return
+
+		workflow_state_field = get_workflow_state_field(workflow_name)
+		if not workflow_state_field:
+			return
+
+		before = doc.get_doc_before_save()
+		if not before:
+			# New document -- nothing was pending before this save existed.
+			return
+
+		old_state = before.get(workflow_state_field)
+		new_state = doc.get(workflow_state_field)
+		if not old_state or old_state == new_state:
+			return  # workflow_state didn't actually change on this save
+
+		# Confirms a Workflow Action really did just resolve for the state
+		# this document was in before this save (rather than reacting to any
+		# workflow_state field write, e.g. one made outside the normal
+		# transition flow) -- see the module docstring for why this row is
+		# guaranteed to already be "Completed" by the time this hook runs.
+		just_completed = frappe.get_all(
+			"Workflow Action",
+			filters={
+				"reference_doctype": doc.doctype,
+				"reference_name": doc.name,
+				"workflow_state": old_state,
+				"status": "Completed",
+			},
+			pluck="name",
+		)
+		if not just_completed:
+			return
+
+		notify_resolved(doc.doctype, doc.name)
+	except Exception:
+		frappe.log_error(title="Kashef Chat: workflow completion notification error", message=frappe.get_traceback())
 
 
 def notify_resolved(reference_doctype, reference_name):

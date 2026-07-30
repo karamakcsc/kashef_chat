@@ -47,11 +47,13 @@ not styled like the action buttons below it) that opens the document's
 real Desk form in a new tab via `frappe.utils.get_url_to_form`. New
 pending actions push a live badge update, a bell notification, and a
 sound cue to whoever can act on them; resolving one removes it live from
-the list and decrements the badge for everyone who could have. This is
+the list and decrements the badge for everyone who could have — whether
+the action was taken through kashef_chat itself or directly from Desk's
+own native workflow "Update" button (see `INTEGRATION_NOTES.md` for how
+both paths are covered, given that Frappe completes a `Workflow Action`
+via a raw query that bypasses its own `on_update` doc event). This is
 unrelated to the AI assistant/Collaborate — no LLM, no FAC, just Frappe's
-native `get_transitions`/`apply_workflow` (see
-`INTEGRATION_NOTES.md` for why, and for an important gotcha around when the
-live "resolved" push does and doesn't fire).
+native `get_transitions`/`apply_workflow`.
 
 Both bell-icon (Notification Log) and realtime (Socket.IO) notifications
 are wired up, with click-through back into the right room/screen, and

@@ -324,6 +324,13 @@ def apply_action(doctype, docname, action):
 	_check_access()
 	doc = _get_doc(doctype, docname)
 
+	# Tells notifications.on_workflow_document_saved (a "*" doc_events hook
+	# that fires during apply_workflow()'s own internal save/submit/cancel,
+	# on this exact same Document instance) to skip -- this function's own
+	# explicit notify_resolved() call below already covers this action, so
+	# without this flag both would fire and double-notify everyone.
+	doc.flags.kashef_chat_resolving = True
+
 	try:
 		apply_workflow(doc, action)
 	except frappe.ValidationError:
@@ -338,10 +345,13 @@ def apply_action(doctype, docname, action):
 			_('Could not apply "{0}". Please check the document\'s current state and try again.').format(action)
 		)
 
-	# The reliable trigger for the live "removed from Pending" push -- see
+	# The reliable trigger for the live "removed from Pending" push for
+	# this action specifically -- see
 	# kashef_chat/approvals/notifications.py's module docstring for why the
 	# Workflow Action doctype's own on_update hook can't be relied on for
-	# this in Frappe's normal completion path.
+	# this in Frappe's normal completion path. Native Desk workflow actions
+	# (bypassing this function entirely) are covered separately by
+	# on_workflow_document_saved.
 	notifications.notify_resolved(doctype, docname)
 
 	return {"ok": True}

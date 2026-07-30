@@ -2725,3 +2725,167 @@ the first things to check (this project's own pattern: `bench build` and
 a hard page refresh are needed for any frontend bundle change to actually
 be what's loaded, same as `bench restart` is needed for backend Python
 changes under gunicorn's `--preload`).
+
+## The last realtime gap: native Desk workflow approvals now push "resolved" live too
+
+Everything above covers the four notification sources. One documented gap
+remained: `notify_resolved()` (the actual live "removed from Pending" push)
+was only ever called from `api/approvals.py`'s own `apply_action()` --
+correct for actions taken through kashef_chat, but silent for the exact
+same action taken through Frappe Desk's own native workflow "Update"
+button, because Frappe completes the underlying `Workflow Action` via a
+raw `frappe.qb.update(...).run()` that bypasses its `on_update` doc event
+(the gotcha this module's docstring already documented). The ask: find a
+hook point that fires reliably for *both* paths, not just kashef_chat's
+own, without double-firing when an action does go through kashef_chat.
+
+### Reading Frappe's actual workflow completion code, not guessing
+
+Traced `frappe/model/workflow.py`'s `apply_workflow()` and confirmed
+`frappe/public/js/frappe/form/workflow.js:130` calls the exact same
+whitelisted `frappe.model.workflow.apply_workflow` RPC kashef_chat itself
+calls -- there is no separate "native" code path to special-case; Desk's
+own "Update" button and kashef_chat's `apply_action()` both funnel through
+one shared function.
+
+That function ends by calling `doc.save()`/`.submit()`/`.cancel()`
+depending on the transition's target `doc_status`. Read
+`frappe/workflow/doctype/workflow_action/workflow_action.py` next:
+`process_workflow_actions(doc, state)` is what actually calls
+`update_completed_workflow_actions()` -> ... ->
+`update_completed_workflow_actions_using_role()` (the raw `qb.update()`
+that flips a `Workflow Action` to "Completed"). `process_workflow_actions`
+itself isn't called directly anywhere in that module -- it's wired up as a
+**wildcard `doc_events["*"]` hook**, in Frappe core's own
+`frappe/hooks.py`, on exactly `on_update`, `on_cancel`, `on_trash`, and
+`on_update_after_submit`. In other words: Frappe already solves "run some
+code whenever any document's workflow_state changes, no matter how" with
+the exact same mechanism this fix needed -- a wildcard hook on the
+*underlying document*, not on `Workflow Action` itself. That's a strong
+signal to mirror rather than invent something new.
+
+Traced `frappe/model/document.py`'s `run_before_save_methods`/
+`run_post_save_methods` to confirm which hook events actually fire for
+each of the three `apply_workflow()` outcomes (`_save`/`_submit`/`_cancel`
+all funnel through the same `save()`, which sets `self._action` and
+branches):
+- `_action == "save"` -> `on_update`
+- `_action == "submit"` -> `on_update` **and** `on_submit`
+- `_action == "cancel"` -> `on_cancel`
+- `_action == "update_after_submit"` -> `on_update_after_submit`
+
+So `on_update` alone already covers both the save and the submit case --
+matching exactly the three events (`on_update`/`on_cancel`/
+`on_update_after_submit`) Frappe core itself registers
+`process_workflow_actions` on (skipping `on_trash`, which is deletion, not
+a resolution).
+
+### Hook ordering makes this reliable, not racy
+
+Confirmed via `frappe/__init__.py`'s `get_doc_hooks()`/`_load_app_hooks()`:
+hook handlers for the same doctype+event are concatenated across apps in
+`get_installed_apps()` order (this bench's `sites/apps.txt`: `frappe`
+first, `kashef_chat` after), and `document.py`'s hook `composer` runs them
+as a plain sequential `for f in hooks:` loop. Since kashef_chat is always
+installed after `frappe`, a new kashef_chat `"*"` handler on `on_update`/
+`on_cancel`/`on_update_after_submit` is *guaranteed* to run after Frappe
+core's own `process_workflow_actions` for that same event has already
+completed the old `Workflow Action` row -- no race, no polling, no retry
+needed.
+
+### Built `on_workflow_document_saved` -- diff old vs. new `workflow_state`, then confirm
+
+Added to `kashef_chat/approvals/notifications.py`, wired via a new
+`"*": {"on_update": ..., "on_cancel": ..., "on_update_after_submit": ...}`
+block in `hooks.py` (alongside the existing `Workflow Action`-specific
+hooks, left as-is). For every document save/cancel:
+1. Skip if no active workflow, or if `doc.get_doc_before_save()` is falsy
+   (a brand new document -- nothing existed before to resolve).
+2. Compare `workflow_state` before vs. after this save; skip if unchanged
+   (a save that didn't actually transition anything).
+3. Query for a `Workflow Action` matching this document, the *old*
+   `workflow_state`, and `status="Completed"` -- confirming a real
+   resolution happened (not just inferring one from the state diff alone).
+4. Call the existing `notify_resolved()`.
+
+`get_doc_before_save()` is populated reliably for all four `_action`
+values, confirmed by reading `check_if_latest()` -> `load_doc_before_save()`,
+which runs early in `_save()` (used to determine `_action` itself) for
+save/submit/cancel/update-after-submit alike -- not something specific to
+plain saves.
+
+### Guarding against double-firing
+
+`api/approvals.py`'s `apply_action()` already calls `notify_resolved()`
+explicitly right after `apply_workflow()` returns -- without a guard, an
+action taken through kashef_chat would now fire twice (once from the new
+wildcard hook during `apply_workflow()`'s internal save, once from
+`apply_action()`'s own explicit call). Fixed with a flag:
+`apply_action()` sets `doc.flags.kashef_chat_resolving = True` on the doc
+instance *before* calling `apply_workflow(doc, action)`; the new hook
+checks that flag first and skips if set. This relies on
+`frappe.get_doc()` returning the *same* object when already given a
+`Document`/`BaseDocument` instance (confirmed via `document.py`'s
+`@get_doc.register(BaseDocument)` singledispatch case, which just
+`return`s the doc unchanged) -- `apply_workflow()`'s own first line,
+`doc = frappe.get_doc(frappe.parse_json(doc))`, doesn't actually replace
+the instance, so the flag set beforehand is still visible on it when the
+hook fires during that same call.
+
+### Verified end to end, without touching any real business document
+
+Deliberately did **not** run this test against the real, in-flight
+Purchase Orders/Sales Invoices found sitting in "Pending" on this site --
+mutating a real document's actual approval state (and permanently adding
+a "Workflow: ..." comment to its timeline) for a test is exactly the kind
+of hard-to-reverse, shared-state action this project's standing rules
+call for caution around, even though workflow transitions aren't
+literally destructive. Used **Lima Document** instead -- the lightweight,
+no-mandatory-fields custom doctype with an "All"-role workflow
+(Draft->Pending->Approved) already created earlier in this project
+specifically for disposable Document Viewer testing.
+
+Created two brand-new disposable Lima Documents (not the pre-existing
+`102`/`103` fixtures, left untouched), drove each from Draft to Pending
+(a real `Workflow Action` gets created exactly the same way a real
+document's would). Monkeypatched `frappe.publish_realtime` for the
+duration of the test only, to record every `kashef_chat_pending_approval`
+push without needing a live Socket.IO connection:
+
+- **Doc A, native-path simulation**: called
+  `frappe.model.workflow.apply_workflow(doc, "Approve")` directly, with
+  zero kashef_chat involvement -- a faithful stand-in for Desk's own
+  "Update" button, since it's the identical RPC. Result: the
+  `Workflow Action` flipped to `Completed`, and exactly one `resolved`
+  push fired per eligible user (3 users, since the role is "All" and this
+  POC site currently has 3 enabled non-Guest users) -- **this is the bug
+  being fixed, now working**.
+- **Doc B, through kashef_chat**: called
+  `kashef_chat.api.approvals.apply_action("Lima Document", docname,
+  "Approve")`. Result: still exactly one `resolved` push per eligible
+  user (3, not 6) -- **confirms the double-fire guard works**; without it
+  this would have shown 6 (the explicit call plus the wildcard hook, both
+  firing).
+
+First run (before clearing caches) showed 0 pushes for doc A -- not a bug
+in the fix itself, but `frappe.get_hooks("doc_events")` being cached in
+Redis (`client_cache`, per `frappe/__init__.py`'s `get_hooks()`) from
+before this `hooks.py` edit; `bench --site <site> clear-cache` picked up
+the new hook immediately, without needing a full `bench restart` (that IS
+still required for the live gunicorn workers to see this, per this
+project's established pattern -- `bench console` and the running site
+just happen to use the same cache key, so clearing it was enough for this
+one-off test).
+
+Confirmed no exceptions were swallowed by the new hook's own `try/except`
+(checked `Error Log` for the test window -- empty), and confirmed a clean
+baseline afterward: both disposable documents and their `Workflow Action`
+rows fully deleted, `102`/`103` untouched, and the real Purchase Orders
+inspected earlier (`PUR-ORD-2026-00033`, `PUR-ORD-2026-00030`) confirmed
+still exactly `Pending`, never touched by this test.
+
+With this confirmed, `kashef_chat/approvals/notifications.py`'s module
+docstring was updated to remove the outdated "native Desk approvals only
+show up on next refresh" caveat -- all four notification sources are now
+genuinely realtime regardless of which UI (kashef_chat or Desk's own) an
+action is taken through.
