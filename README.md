@@ -32,22 +32,24 @@ plain internal messaging alongside the AI assistant:
   Request` and notifies the department's members.
 
 A separate **Pending Approvals** header icon opens a generic inbox over
-Frappe's own Workflow engine — Pending/Approved tabs over any doctype's
-`Workflow Action` records (the Pending tab only ever shows documents the
-current user can genuinely act on right now — cross-checked against the
-workflow's live transitions, not just the record's own cached status), a
-read-only document summary (workflow state as
+Frappe's own Workflow engine — a single flat list of every `Workflow
+Action` the current user can genuinely act on right now (cross-checked
+against the workflow's live transitions, not just the record's own cached
+status — a document's own workflow state varies row to row for legitimate
+reasons, so there's no Pending/Approved tab split, just "awaiting you" or
+not shown at all), a read-only document summary (workflow state as
 a colored banner, Geolocation fields as a map preview, Signature/base64
-image fields as real images in an Attachments section), whatever workflow
-transitions are available to the current user (or Save/Submit/Cancel/Amend
-for a doctype with no active workflow), and a "More details" button (next
-to a Refresh icon, same low-emphasis style — not styled like the action
-buttons below it) that opens the document's real Desk form in a new tab via
-`frappe.utils.get_url_to_form`. New pending actions push a live badge
-update, a bell notification, and a sound cue to whoever can act on them;
-resolving one removes it and decrements the badge live for everyone who
-could have. This is unrelated to the AI assistant/Collaborate — no LLM, no
-FAC, just Frappe's native `get_transitions`/`apply_workflow` (see
+image fields as real images in an Attachments section), a prominent,
+outcome-colored action button per available workflow transition (or
+Save/Submit/Cancel/Amend for a doctype with no active workflow), and a
+"More details" button (next to a Refresh icon, same low-emphasis style —
+not styled like the action buttons below it) that opens the document's
+real Desk form in a new tab via `frappe.utils.get_url_to_form`. New
+pending actions push a live badge update, a bell notification, and a
+sound cue to whoever can act on them; resolving one removes it live from
+the list and decrements the badge for everyone who could have. This is
+unrelated to the AI assistant/Collaborate — no LLM, no FAC, just Frappe's
+native `get_transitions`/`apply_workflow` (see
 `INTEGRATION_NOTES.md` for why, and for an important gotcha around when the
 live "resolved" push does and doesn't fire).
 

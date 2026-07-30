@@ -228,21 +228,17 @@ def _list_open_actionable_rows():
 
 
 @frappe.whitelist()
-def list_approvals(status="Open"):
+def list_approvals():
+	"""Only ever the documents genuinely awaiting the current user's action
+	right now -- there is no separate "Completed"/history view in this
+	screen (removed: once everything shown is by definition actionable,
+	a Pending/Approved tab split has nothing left to distinguish -- a
+	document's own workflow_state varies row to row for legitimate reasons
+	unrelated to "which tab", so surfacing it as if it were a category
+	was the actual source of the "mixed states" confusion, not a filtering
+	bug)."""
 	_check_access()
-	if status not in ("Open", "Completed"):
-		frappe.throw(_("Invalid status"))
-
-	if status == "Open":
-		return _list_open_actionable_rows()
-
-	return frappe.get_list(
-		WORKFLOW_ACTION_DOCTYPE,
-		filters={"status": "Completed"},
-		fields=["name", "reference_doctype", "reference_name", "workflow_state", "creation", "modified"],
-		order_by="modified desc",
-		limit_page_length=100,
-	)
+	return _list_open_actionable_rows()
 
 
 @frappe.whitelist()

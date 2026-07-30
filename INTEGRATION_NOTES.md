@@ -2500,3 +2500,50 @@ of mostly hanging off the edge. The existing cutout-ring `box-shadow`
 correctly in dark mode) was bumped from 2px to 3px for a more visible
 separation from the icon underneath. Display cap ("9+") and hide-at-zero
 behavior were already correct and unchanged.
+
+## Pending Approvals: removed the Pending/Approved tabs, the "mixed states" was a UI framing issue, not a filtering bug
+
+Reported as "the list mixes Draft, Pending, and Approved items together
+(even within what's labeled a 'Pending' tab)". Verified directly against
+real data before changing anything: `list_approvals()`'s existing
+`_list_open_actionable_rows()` filter (cross-checking every candidate
+`Workflow Action` row against a live `get_transitions()` call, added in an
+earlier pass) was already working correctly -- 27 actionable rows for
+Administrator, with 4 *different* `workflow_state` values genuinely
+present (`Draft`, `Pending`, `Review`, `Approved`), each confirmed to still
+have a real available transition. That's expected, not a bug: a
+`Workflow Action` row's own `status` ("Open"/"Completed") is a different
+thing from the *referenced document's* `workflow_state` (an arbitrary
+per-doctype string) -- a Draft document needing "Submit", a Pending one
+needing "Approve", and an Approved one needing some further transition
+(e.g. "Close") are three unrelated documents that are all, correctly,
+"awaiting this user's action right now". The "Pending" tab showing all
+three together was accurate; exposing each row's own raw `workflow_state`
+value made that correct behavior *read* like mixed/wrong categories.
+
+Fixed by removing the category framing rather than the (already-correct)
+filtering: no more Pending/Approved tabs (`list_approvals()` dropped its
+`status` argument entirely -- it only ever returns actionable rows now,
+matching `get_pending_count()`'s own definition of "pending" exactly, so
+the badge and the list can never disagree), no more per-row
+`workflow_state` chip -- every row now shows a fixed, uniform "Awaiting
+you" badge (same `.kashef-chat-approvals-state-chip` styling, just a
+constant label instead of a data-driven one), since every row shown is,
+by construction, the same functional state. Empty state reworded to
+"Nothing waiting on your review right now."
+
+Screen-swap navigation (tapping a row replaces the list with that one
+document's Document Viewer, back returns cleanly) was checked line by
+line and found to already be correct: `render_approvals_view()` -- the
+dispatcher between the list and detail screens -- calls
+`$approvalsView.empty()` before rendering either one, so there is no code
+path that can append a second screen's content underneath the first
+(confirmed both directions, list->detail via `open_approval_detail()` and
+detail->list via the back button, both go through this same dispatcher).
+No change was needed here; noting this explicitly since the request
+described it as still broken -- if it's still being observed, the most
+likely explanation is a stale cached bundle from before an earlier round
+of fixes (this bench's gunicorn runs `--preload`, requiring a
+`bench restart` after every backend change, and the browser needs a
+fresh load of the newly-hashed bundle filename) rather than a remaining
+code defect.

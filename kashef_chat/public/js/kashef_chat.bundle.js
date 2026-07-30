@@ -185,7 +185,6 @@
 		// the real field values, not separately-invented labels).
 		approvals: {
 			screen: "list",
-			tab: "Open",
 			current_doctype: null,
 			current_docname: null,
 			// Where the detail screen's own back arrow returns to --
@@ -2384,27 +2383,23 @@
 		}
 	}
 
+	// No Pending/Approved tabs -- this screen only ever shows documents
+	// genuinely actionable for the current user right now (see
+	// list_approvals()/_list_open_actionable_rows() on the backend), so
+	// there's nothing left to switch between. A document's own
+	// workflow_state still varies row to row (Draft/Pending/Review/
+	// Approved are all legitimate states that can each still have their
+	// own next action available) -- showing that as if it were a "which
+	// tab" category was the actual source of the earlier "mixed states"
+	// confusion, not a filtering bug, so each row gets a fixed "Awaiting
+	// you" badge instead (see build_approval_row).
 	function render_approvals_list() {
-		const $tabs = $('<div class="kashef-chat-room-tabs"></div>');
-		const TAB_LABELS = { Open: __("Pending"), Completed: __("Approved") };
-		Object.keys(TAB_LABELS).forEach((tab) => {
-			const $tab = $('<button type="button" class="kashef-chat-room-tab"></button>').text(TAB_LABELS[tab]);
-			if (state.approvals.tab === tab) $tab.addClass("kashef-chat-active");
-			$tab.on("click", () => {
-				state.approvals.tab = tab;
-				render_approvals_list();
-			});
-			$tabs.append($tab);
-		});
-		$approvalsView.append($tabs);
-
 		const $list = $('<div class="kashef-chat-dm-inbox-list"></div>').appendTo($approvalsView);
 		$list.append('<div class="kashef-chat-history-empty">' + __("Loading…") + "</div>");
 
-		const tab = state.approvals.tab;
-		frappe.call({ method: "kashef_chat.api.approvals.list_approvals", args: { status: tab } }).then((r) => {
+		frappe.call({ method: "kashef_chat.api.approvals.list_approvals" }).then((r) => {
 			// Bail if the user navigated away while this was in flight.
-			if (state.view !== "approvals" || state.approvals.screen !== "list" || state.approvals.tab !== tab) return;
+			if (state.view !== "approvals" || state.approvals.screen !== "list") return;
 			render_approvals_list_rows($list, r.message || []);
 		});
 	}
@@ -2414,9 +2409,7 @@
 
 		if (!items.length) {
 			$list.append(
-				$('<div class="kashef-chat-history-empty"></div>').text(
-					state.approvals.tab === "Open" ? __("No pending approvals.") : __("Nothing approved yet.")
-				)
+				$('<div class="kashef-chat-history-empty"></div>').text(__("Nothing waiting on your review right now."))
 			);
 			return;
 		}
@@ -2433,12 +2426,8 @@
 		$('<span class="kashef-chat-history-row-title"></span>')
 			.text(item.reference_doctype + ": " + item.reference_name)
 			.appendTo($nameRow);
-		if (item.workflow_state) {
-			$('<span class="kashef-chat-approvals-state-chip"></span>').text(item.workflow_state).appendTo($nameRow);
-		}
-		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(
-			frappe.datetime.comment_when(item.status === "Open" ? item.creation : item.modified)
-		);
+		$('<span class="kashef-chat-approvals-state-chip"></span>').text(__("Awaiting you")).appendTo($nameRow);
+		const $time = $('<div class="kashef-chat-history-row-time"></div>').html(frappe.datetime.comment_when(item.creation));
 		$main.append($nameRow, $time);
 		$row.append($icon, $main);
 
@@ -2750,7 +2739,7 @@
 
 		if (state.view !== "approvals") return;
 
-		if (data.change === "added" && state.approvals.screen === "list" && state.approvals.tab === "Open") {
+		if (data.change === "added" && state.approvals.screen === "list") {
 			render_approvals_list();
 		} else if (data.change === "resolved") {
 			if (state.approvals.screen === "list") {
