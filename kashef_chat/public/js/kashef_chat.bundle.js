@@ -3392,7 +3392,16 @@
 
 		if (chart) render_chart($container, chart.json);
 
-		openDocs.forEach((doc) => render_document_card($container, doc.doctype, doc.docname));
+		// A reply naming several documents at once (e.g. a list_documents
+		// result) gets ONE compact list card instead of a full rich card
+		// (map/signatures/action bar) stacked per document, which becomes
+		// unreadable past a couple of results. The rich card stays reserved
+		// for exactly one document at a time -- reached by tapping a row.
+		if (openDocs.length > 1) {
+			render_document_list_card($container, openDocs);
+		} else {
+			openDocs.forEach((doc) => render_document_card($container, doc.doctype, doc.docname));
+		}
 	}
 
 	// ------------------------------------------------------ inline document card
@@ -3528,6 +3537,68 @@
 		$container.append($card);
 
 		load_document_card(doctype, docname, $header, $fields, $extra, $actions);
+	}
+
+	// Compact multi-document list -- one row per document (icon, name,
+	// doctype, status pill), reusing the same .kashef-chat-history-row
+	// shape as History/Approvals rows rather than a new list style. Tapping
+	// a row expands the exact same render_document_card() used for the
+	// single-document case directly beneath it, accordion-style (only one
+	// row expanded at a time per list), so the full map/signatures/action
+	// bar experience stays reserved for one document at a time even when
+	// several are mentioned together.
+	function render_document_list_card($container, docs) {
+		const $card = $('<div class="kashef-chat-doc-list-card"></div>');
+		docs.forEach((doc) => $card.append(build_document_list_row(doc.doctype, doc.docname)));
+		$container.append($card);
+	}
+
+	function build_document_list_row(doctype, docname) {
+		const $row = $('<div class="kashef-chat-history-row kashef-chat-doc-list-row"></div>');
+		const $icon = $('<div class="kashef-chat-doc-card-icon"></div>').html(frappe.utils.icon("file-text", "sm"));
+		const $main = $('<div class="kashef-chat-history-row-main"></div>');
+		$('<div class="kashef-chat-history-row-title"></div>').text(docname).appendTo($main);
+		$('<div class="kashef-chat-doc-list-row-subtitle"></div>').text(doctype).appendTo($main);
+		const $status = $('<span class="kashef-chat-doc-card-status"></span>');
+		$row.append($icon, $main, $status);
+
+		$row.on("click", () => toggle_document_list_row($row, doctype, docname));
+
+		frappe
+			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
+			.then((r) => {
+				const summary = r.message || {};
+				const category = summary.workflow_state
+					? classify_workflow_state(summary.workflow_state)
+					: classify_docstatus(summary.docstatus);
+				const statusText = summary.workflow_state || docstatus_label(summary.docstatus);
+				$status.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category).text(statusText);
+			})
+			.catch(() => $status.remove());
+
+		return $row;
+	}
+
+	function toggle_document_list_row($row, doctype, docname) {
+		const $existing = $row.next(".kashef-chat-doc-list-expanded");
+		if ($existing.length) {
+			$existing.remove();
+			$row.removeClass("kashef-chat-doc-list-row-active");
+			return;
+		}
+
+		// Single-open accordion -- collapse whichever other row in this
+		// same list card was expanded, rather than letting several full
+		// cards stack up again (the exact problem this feature exists to
+		// avoid).
+		const $card = $row.closest(".kashef-chat-doc-list-card");
+		$card.find(".kashef-chat-doc-list-expanded").remove();
+		$card.find(".kashef-chat-doc-list-row").removeClass("kashef-chat-doc-list-row-active");
+
+		$row.addClass("kashef-chat-doc-list-row-active");
+		const $expanded = $('<div class="kashef-chat-doc-list-expanded"></div>');
+		$row.after($expanded);
+		render_document_card($expanded, doctype, docname);
 	}
 
 	function render_text_segment($container, text) {

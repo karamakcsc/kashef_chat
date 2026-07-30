@@ -2161,3 +2161,85 @@ caps the result at 300 characters with a trailing `…` before it's shown as
 a normal field row. Verified against the real document: `Comments` now
 returns `"tewtewtewtew"` (its real, if unglamorous, actual content) with
 no residual `<` anywhere in any field's value.
+
+## Multi-document replies, and a real prompt bug found while checking `run_python_code`
+
+### 1. Compact list card for 2+ `<open_document>` references
+
+A reply naming several documents (a `list_documents` result, e.g.) used to
+render one full rich card per document, stacked -- unreadable past a
+couple of results. `render_rich_content()` now branches on
+`openDocs.length`: exactly one tag keeps the existing full-card behavior
+unchanged; 2+ renders one `render_document_list_card()` instead -- a
+single bordered container, one `.kashef-chat-history-row`-shaped row per
+document (icon/name/doctype subtitle/status pill, the pill fetched
+per-row via the same `get_document_summary` call and colored with the
+same `classify_workflow_state`/`classify_docstatus` used everywhere else).
+Tapping a row expands the exact same `render_document_card()` directly
+beneath it (confirmed via user preference during this fix, not assumed) --
+single-open accordion per list, so the full map/signature/action-bar
+experience stays reserved for one document at a time even when several
+are mentioned together. No new backend endpoint needed; this is purely a
+frontend rendering-strategy change over data the existing endpoints
+already provide.
+
+System prompt: added a `MULTIPLE DOCUMENTS AT ONCE` block right after the
+existing single-document rich-card rule, telling the model the compact
+list is automatic (2+ tags → list, no special marker needed) and that each
+item should stay to one short label + its tag -- explicitly forbidding a
+per-document field dump/paragraph, the same mistake already forbidden for
+the single-document case, now called out for the list case specifically
+since it's tempting to under-specify by assuming the earlier rule
+"obviously" covers it too.
+
+### 2. `run_python_code`/`run_database_query`: verified enabled, found the likely real cause, disabled one of the two
+
+Confirmed via `FAC Tool Configuration` (Frappe Assistant Core's per-tool
+enable/disable doctype, distinct from the coarser plugin-level
+`enabled_plugins_list`): both tools had explicit rows, both
+`enabled: 1`, both correctly categorized `"privileged"`.
+
+Investigating *why* the model reached for `run_python_code` for a simple
+count question turned up something more useful than "it's just enabled
+so it might get used" -- the prompt's own `run_python_code` decision rule
+(and ~30 other places throughout the prompt, across nearly every module's
+KPI examples) instructed the model to use a FAC tool called `get_list` for
+simple queries. **`get_list` does not exist as a tool** -- the real one is
+`list_documents` (confirmed against the live `FAC Tool Configuration` list,
+which has no `get_list` entry anywhere). A `get_value` and a `run_query`
+phantom reference were also found the same way (3 more occurrences
+combined). Every one of these was almost certainly why the model kept
+ending up at `run_python_code` even for simple cases: the prompt's own
+"use the simple tool instead" instruction pointed at a tool that silently
+doesn't exist, and `run_python_code` (which legitimately can call
+`frappe.get_list()` inside its sandbox) was the closest thing that
+actually worked. Fixed by replacing every bare, non-`frappe.`-prefixed
+occurrence of `get_list(`/`get_value(`/`run_query` with the real
+`list_documents`/`run_python_code` equivalents (28 + 1 + 3 = 32 sites) --
+verified nothing was missed via a regex sweep of every identifier-call-
+shaped pattern in the prompt against the actual confirmed tool list, not
+just the two names originally suspected.
+
+Given that, `run_python_code` and `run_database_query` were evaluated
+separately rather than both disabled reflexively:
+- **`run_database_query` disabled** (`FAC Tool Configuration.run_database_query.enabled = 0`,
+  cache refreshed via `get_tool_registry().refresh()` and reconfirmed
+  absent from `fac_bridge.fetch_tools()`'s live output) -- it has zero
+  references anywhere in the system prompt, no documented legitimate use,
+  no guardrails describing when it's appropriate. Nothing currently
+  depends on it.
+- **`run_python_code` left enabled** (confirmed with the user before
+  acting, since this diverges from disabling both tools reflexively) --
+  unlike `run_database_query`, it has a real, specifically documented,
+  guardrailed use case already built into the prompt (`run_python_code —
+  WHEN TO USE & HOW`: cross-doctype joins/aggregation that `list_documents`
+  genuinely cannot express, with an explicit allowed-API list and banned-
+  word security checks). Disabling it would remove that capability
+  entirely with no replacement, and the `get_list` fix directly addresses
+  what looks like the actual mechanism behind the reported misuse.
+  `analyze_business_data`/`extract_file_content` (the same "data_science"
+  plugin's other two tools) were left untouched throughout -- they're
+  legitimate, actively-used, low-risk (`read_only` category) tools this
+  app's own file-handling workflow depends on; the plugin itself was never
+  disabled wholesale, only the two individually-configurable tools within
+  it were evaluated on their own merits.

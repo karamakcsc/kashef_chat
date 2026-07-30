@@ -1179,6 +1179,56 @@
 	}
 }
 
+// Compact multi-document list -- same bordered-box language as
+// .kashef-chat-doc-card (border/radius/width) so a multi-document reply
+// doesn't look like a completely different kind of thing from a
+// single-document one, just a list of them instead of one full card.
+.kashef-chat-doc-list-card {
+	align-self: flex-start;
+	max-width: 100%;
+	width: 280px;
+	margin-top: 6px;
+	border: 1px solid var(--border-color);
+	background: var(--card-bg, var(--control-bg));
+	border-radius: 10px;
+	overflow: hidden;
+}
+
+.kashef-chat-doc-list-row {
+	border-radius: 0;
+
+	&:not(:last-child) {
+		border-bottom: 1px solid var(--border-color);
+	}
+
+	&.kashef-chat-doc-list-row-active {
+		background: var(--control-bg);
+	}
+}
+
+.kashef-chat-doc-list-row-subtitle {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+// The expanded row's own .kashef-chat-doc-card is de-boxed (no border/
+// margin/own background) since it's already sitting inside the list
+// card's own border -- a second nested box would look like a card within
+// a card rather than one continuous panel.
+.kashef-chat-doc-list-expanded {
+	padding: 8px;
+	background: var(--control-bg);
+	border-top: 1px solid var(--border-color);
+
+	.kashef-chat-doc-card {
+		width: 100%;
+		margin-top: 0;
+		padding: 0;
+		border: none;
+		background: transparent;
+	}
+}
+
 // -------------------------------------------------------- attachments (rooms)
 
 .kashef-chat-attachment-image-link {
