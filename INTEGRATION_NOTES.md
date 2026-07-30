@@ -2593,3 +2593,135 @@ exactly 1 (27->28), `combined` by exactly 4 (27->31), and
 `combined == collab + approvals` held at both baseline and after: exactly
 the 3/1/4 split requested. Deleted all four test artifacts and confirmed
 every number returned to its exact baseline.
+
+## Making notifications genuinely realtime: audit found the wiring was already push-based, the toast component was the real gap
+
+The ask: confirm/audit that all four notification sources (direct
+messages, room messages, department requests, workflow approvals) push
+live with zero dependency on the panel being open or the page being
+refreshed, add a small toast/banner near the launcher for each, keep
+badges live, and hold the whole thing to a concrete acceptance test
+(panel closed, another session triggers each of the four, toast + badge
+within a couple seconds, no action on the receiving side).
+
+### 1. The listener-registration wiring was already correct
+
+Traced `init()` -> `build_widget()` -> `init_collaborate()`: this chain
+runs exactly once, unconditionally, at Desk page load (gated only on
+`enable_chat`), regardless of whether the panel is ever opened.
+`init_collaborate()` is where every `frappe.realtime.on(...)` listener
+gets registered -- `kashef_chat_room_message`, `kashef_chat_typing`,
+`kashef_chat_pending_approval`, and the generic `notification` event. So
+all four sources were already "push, not pull" at the wiring level:
+
+- Direct/group messages ride one dedicated event
+  (`kashef_chat_room_message`, published per-recipient by
+  `_notify_room_message()` in `api/collaborate.py`) -- a Direct room is
+  just a 2-person room, so no separate DM-specific channel exists or is
+  needed.
+- Workflow approvals ride their own dedicated event
+  (`kashef_chat_pending_approval`, published by
+  `kashef_chat/approvals/notifications.py`).
+- Department requests have no dedicated event of their own -- they ride
+  Frappe's own generic `notification` event (fired by
+  `NotificationLog.after_insert` core-side), which carries no payload
+  identifying what changed, so the frontend has always tracked the
+  department-request-unread count across calls
+  (`check_new_department_requests()`) and reacted only to an actual
+  increase.
+
+No changes were needed to the underlying publish/subscribe wiring itself
+-- it already satisfied "audit for panel-visibility-independent, push not
+pull".
+
+### 2. The toast/banner truly didn't exist -- built `show_kashef_toast()`
+
+What existed before this pass, for the two sources that had any visible
+notice at all, was `frappe.show_alert(...)` -- Desk's own generic
+top-of-page toast, with no per-type icon, not anchored near the launcher,
+and (for room messages specifically) gated by a check that only asked
+"was this room the last one viewed", not "is the panel actually open right
+now" -- see the bug found in (3) below. Department requests had no visible
+notice at all, only a sound cue.
+
+Built a small custom component instead (`kashef_chat.bundle.js`): a
+`$toastStack` container appended to `<body>` once in `build_widget()`,
+positioned in CSS just above the launcher (`right: 24px`, `bottom: 90px`,
+same right edge as `.kashef-chat-launcher`'s own `bottom: 24px` + its
+52px height + a gap). `show_kashef_toast({ icon, message, onClick })`:
+builds one toast row (squircle icon chip in the same accent blue as every
+other icon chip this session, one-line message, click-to-navigate),
+appends it, caps the visible stack at 3 so a burst of events can't fill
+the screen, and auto-dismisses after 5s with a short fade. Gating is a
+single check at the top: `if ($panel && $panel.hasClass("kashef-chat-open")) return;`
+-- exactly "skip the toast if the panel is open, just update state",
+since every call site still runs its badge/state refresh unconditionally,
+only the visible banner itself is skipped.
+
+Wired into all three realtime handlers plus the department-request delta
+check:
+- `on_incoming_room_message` -- icon `message-circle`, message built from
+  the real payload (`data.content`/`data.attachment`, already present in
+  `_notify_room_message`'s payload) as `"<sender>: <preview>"`, matching
+  the "Lina: uploaded the invoice" example given.
+- `on_incoming_pending_approval` -- icon `list-checks` (same glyph as the
+  Pending Approvals header icon), message `"<doctype> <name> needs your
+  approval"`.
+- `check_new_department_requests()` -- icon `briefcase` (same glyph as the
+  Collaborate menu's department row). Since the generic `notification`
+  event carries no payload, added a new whitelisted endpoint,
+  `kashef_chat.api.collaborate.get_latest_department_request_notification()`,
+  fetched only on a confirmed unread-count increase (not on every poll) to
+  get a real subject line rather than a generic "something changed"
+  message.
+
+### 3. Real bug found and fixed: a closed panel could still suppress a toast
+
+`on_incoming_room_message`'s `room_open` check was `state.view === "chats"
+&& state.collab.room_screen === "detail" && state.collab.current_room ===
+data.room` -- but `close_panel()` never resets `state.view`/
+`state.collab.current_room`. So: open a room, close the panel, then have
+a new message arrive in that exact room -- `room_open` would evaluate
+`true` (the state still "remembers" that room as last viewed), silently
+calling `load_room_messages()` on a hidden DOM subtree instead of showing
+a toast, with no sound and no visible notice at all, even though the
+panel was genuinely closed. Fixed by adding
+`$panel && $panel.hasClass("kashef-chat-open")` to the `room_open` check
+itself, so it reflects "visibly open right now", not "last screen the
+state object remembers". This is exactly the class of gap the acceptance
+test in this request was designed to catch -- a fix that only works while
+the panel has never been closed doesn't count.
+
+### 4. Verification
+
+`bench build --app kashef_chat` succeeded; grepped the compiled
+production bundle to confirm the new CSS classes
+(`kashef-chat-toast-stack/-icon/-message/-in/-out`) and the new backend
+call (`get_latest_department_request_notification`) actually made it into
+the shipped output, not just the source.
+
+Exercised `get_latest_department_request_notification()` end to end via a
+disposable `bench console` script (`%run`, per this project's established
+heredoc-swallows-loop-output gotcha): found a real Department + a real
+Active Employee with a linked User, set `frappe.in_test = True` (needed
+for `enqueue_create_notification`'s `frappe.enqueue(now=frappe.in_test)`
+to run synchronously, an established gotcha from earlier rounds),
+recorded the recipient's `department_request` unread count before
+(`0`), called `send_department_request()` as a different user, confirmed
+the count went to exactly `1` and the new endpoint returned the exact
+subject the toast will display (`"New department request: Realtime toast
+test - please ignore"`), then deleted the disposable request and its
+Notification Log rows and confirmed the count returned to exactly `0`.
+
+What could **not** be verified in this environment: actual browser-side
+Socket.IO delivery and toast rendering, since there's no browser access
+here. The listener-registration timing, the publish-side targeting
+(`user=`), the toast gating logic, and the real bug in (3) were all
+confirmed by direct code reading and the server-side test above, not by
+watching a live cross-session round trip in a browser -- if the toast
+still doesn't appear after a real cross-session test, `bench build` not
+having been re-run, or the Desk tab not having been refreshed since, are
+the first things to check (this project's own pattern: `bench build` and
+a hard page refresh are needed for any frontend bundle change to actually
+be what's loaded, same as `bench restart` is needed for backend Python
+changes under gunicorn's `--preload`).

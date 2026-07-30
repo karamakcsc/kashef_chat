@@ -145,6 +145,77 @@
 	pointer-events: none;
 }
 
+// Realtime toast stack -- sits just above the launcher (same 24px right
+// edge, floating clear of its 52px height + a gap) since these two are
+// deliberately never visible at the same time as the panel itself: a toast
+// only fires while the panel is closed (see show_kashef_toast in the JS
+// bundle), and the launcher hides the instant the panel opens. Lives on the
+// Desk page background (--bg-color), not a themed panel surface.
+.kashef-chat-toast-stack {
+	position: fixed;
+	right: 24px;
+	bottom: 90px;
+	z-index: 1060;
+	display: flex;
+	flex-direction: column-reverse;
+	gap: 8px;
+	max-width: 300px;
+	pointer-events: none;
+}
+
+.kashef-chat-toast {
+	pointer-events: auto;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	background: var(--modal-bg, #fff);
+	color: var(--text-color);
+	border: 1px solid var(--border-color);
+	border-radius: 10px;
+	padding: 10px 12px;
+	box-shadow: var(--shadow-lg, 0 4px 16px rgba(0, 0, 0, 0.16));
+	font-size: 12px;
+	line-height: 1.35;
+	animation: kashef-chat-toast-in 0.18s ease-out;
+
+	&.kashef-chat-toast-out {
+		opacity: 0;
+		transform: translateY(6px);
+		transition: opacity 0.2s ease, transform 0.2s ease;
+	}
+}
+
+.kashef-chat-toast-icon {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 31.25%;
+	background: var(--blue-500, #0289f7);
+
+	.icon {
+		stroke: var(--neutral, #fff);
+	}
+}
+
+.kashef-chat-toast-message {
+	flex: 1 1 auto;
+	word-break: break-word;
+}
+
+@keyframes kashef-chat-toast-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
 // Tooltip is intentionally a fixed dark chip in both themes (matching
 // Desk's own Bootstrap .tooltip-inner styling) rather than a themed
 // surface -- a dark tooltip already reads correctly against both a light

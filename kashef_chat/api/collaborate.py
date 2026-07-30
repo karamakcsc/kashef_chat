@@ -224,6 +224,25 @@ def _unread_counts_breakdown():
 
 
 @frappe.whitelist()
+def get_latest_department_request_notification():
+	"""The most recent unread department-request Notification Log entry for
+	the current user -- fetched only when kashef_chat.bundle.js's
+	check_new_department_requests() detects the unread count just went up,
+	to build a one-line toast (subject already reads "New department
+	request: <subject>", set in send_department_request above). Not part of
+	get_unread_counts_breakdown() since that's polled far more often than a
+	toast is actually needed."""
+	rows = frappe.get_all(
+		"Notification Log",
+		filters={"for_user": frappe.session.user, "document_type": DEPT_REQUEST_DOCTYPE, "read": 0},
+		fields=["subject", "document_name"],
+		order_by="creation desc",
+		limit_page_length=1,
+	)
+	return rows[0] if rows else None
+
+
+@frappe.whitelist()
 def mark_department_notifications_read():
 	"""Called when the user opens "Send request to a department" -- the
 	closest thing to "opening the relevant item" that exists for department

@@ -61,6 +61,21 @@ badge is one combined total across every source (Chats, shared
 conversations, department requests, Pending Approvals) — each source's
 own header icon inside the open panel still shows its own separate count.
 
+All four notification sources (direct/group messages, department
+requests, and Pending Approvals) push live over Frappe's existing
+Socket.IO channel the instant the Desk page loads — the listeners are
+registered once as part of building the widget itself, independent of
+whether the chat panel has ever been opened, so nothing needs a page
+refresh or a panel open/close to be seen. Whenever one of these arrives
+while the panel is closed, a small transient toast appears above the
+floating launcher (per-type icon, one-line summary, auto-dismissing) —
+click it to jump straight to the relevant room/document; while the panel
+is open, the toast is skipped and only the badge/state updates, since the
+user is already looking at kashef_chat. See `INTEGRATION_NOTES.md` for the
+per-source verification (including the one real gap this fix caught: a
+message arriving in the exact room last viewed before closing the panel
+was wrongly treated as "still open" and silently skipped its toast).
+
 ### Prerequisites
 
 - Frappe v16, Python 3.14 (matches this bench's own Frappe version).

@@ -193,7 +193,7 @@
 		},
 	};
 
-	let $launcher, $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray;
+	let $launcher, $button, $panel, $thread, $textarea, $providerSelect, $attachmentTray, $toastStack;
 	let $historyView, $historyList, $historySearchInput;
 	let $sendBtn, $activeTyping;
 	let $micBtn, $voicePanel;
@@ -286,10 +286,59 @@
 		).appendTo("body");
 		$button = $launcher.find(".kashef-chat-button");
 
+		// Anchored just above the launcher (same right edge, positioned by
+		// its own fixed bottom offset in CSS) rather than inside it, since
+		// toasts must keep showing while the launcher itself is mid fade-out
+		// (open_panel() hides the launcher, but a toast should never fire
+		// while the panel is open anyway -- see show_kashef_toast).
+		$toastStack = $('<div class="kashef-chat-toast-stack" aria-live="polite"></div>').appendTo("body");
+
 		$panel = build_panel().appendTo("body");
 		init_collaborate();
 
 		$button.on("click", () => open_panel());
+	}
+
+	// Small transient banner near the floating launcher -- the one thing
+	// genuinely new about making notifications "realtime" from the user's
+	// point of view, since a live badge number alone is easy to miss. Every
+	// realtime handler below (room messages, pending approvals, department
+	// requests) calls this instead of frappe.show_alert (Desk's own generic
+	// top-of-page toast, which has no per-type icon and isn't scoped to
+	// "only when the panel is actually closed"). Badge/state refreshes
+	// always happen regardless of this function's outcome -- only the
+	// visible banner itself is skipped while the panel is open, per the
+	// explicit "skip toast if panel is open, just update state" spec.
+	function show_kashef_toast({ icon, message, onClick }) {
+		if (!$toastStack || ($panel && $panel.hasClass("kashef-chat-open"))) return;
+
+		const $toast = $(
+			'<div class="kashef-chat-toast">' +
+				'<span class="kashef-chat-toast-icon"></span>' +
+				'<span class="kashef-chat-toast-message"></span>' +
+			"</div>"
+		);
+		$toast.find(".kashef-chat-toast-icon").html(frappe.utils.icon(icon, "sm", "", "", "current-color", true));
+		$toast.find(".kashef-chat-toast-message").text(message);
+		if (onClick) {
+			$toast.css("cursor", "pointer").on("click", () => {
+				$toast.remove();
+				onClick();
+			});
+		}
+		$toastStack.append($toast);
+
+		// A burst of events (e.g. several room messages while away) should
+		// not fill the whole screen -- keep only the most recent few.
+		const MAX_VISIBLE_TOASTS = 3;
+		const $existing = $toastStack.children(".kashef-chat-toast");
+		if ($existing.length > MAX_VISIBLE_TOASTS) $existing.first().remove();
+
+		const TOAST_LIFETIME_MS = 5000;
+		setTimeout(() => {
+			$toast.addClass("kashef-chat-toast-out");
+			setTimeout(() => $toast.remove(), 200);
+		}, TOAST_LIFETIME_MS);
 	}
 
 	function open_panel() {
@@ -1212,8 +1261,18 @@
 	}
 
 	function on_incoming_room_message(data) {
+		// state.view/state.collab.current_room aren't reset by close_panel(),
+		// so without the hasClass check here a message arriving in the exact
+		// room last viewed before closing the panel would be (wrongly) judged
+		// "currently open" and silently reload a hidden DOM subtree instead of
+		// showing a toast -- exactly the "still works with the panel open,
+		// silently fails once actually closed" gap this fix is about.
 		const room_open =
-			state.view === "chats" && state.collab.room_screen === "detail" && state.collab.current_room === data.room;
+			$panel &&
+			$panel.hasClass("kashef-chat-open") &&
+			state.view === "chats" &&
+			state.collab.room_screen === "detail" &&
+			state.collab.current_room === data.room;
 
 		if (room_open) {
 			// Room is open right now -- reload from the server so
@@ -1222,11 +1281,19 @@
 			load_room_messages(data.room);
 		} else {
 			if (!data.muted) play_notification_cue("receive");
-			const $alert = frappe.show_alert({
-				message: __("New message from {0}", [frappe.user.full_name(data.sender)]),
-				indicator: "blue",
+			const TOAST_PREVIEW_MAX = 60;
+			const preview = data.content
+				? data.content.length > TOAST_PREVIEW_MAX
+					? data.content.slice(0, TOAST_PREVIEW_MAX - 3) + "..."
+					: data.content
+				: data.attachment
+					? __("sent an attachment")
+					: __("sent a message");
+			show_kashef_toast({
+				icon: "message-circle",
+				message: frappe.user.full_name(data.sender) + ": " + preview,
+				onClick: () => open_room_from_notification(data.room),
 			});
-			$alert.css("cursor", "pointer").on("click", () => open_room_from_notification(data.room));
 
 			if (state.view === "chats" && state.collab.room_screen === "list") {
 				render_room_view();
@@ -1331,6 +1398,23 @@
 			const current = counts.department_request || 0;
 			if (lastKnownDeptRequestUnread !== null && current > lastKnownDeptRequestUnread) {
 				play_notification_cue("notification");
+				// The generic "notification" event carries no payload of its
+				// own (see the listener registration above), so the actual
+				// subject line has to be fetched separately -- only done here,
+				// on a confirmed increase, not on every poll.
+				frappe
+					.call({ method: "kashef_chat.api.collaborate.get_latest_department_request_notification" })
+					.then((r2) => {
+						const note = r2.message;
+						show_kashef_toast({
+							icon: "briefcase",
+							message: note ? note.subject : __("New department request"),
+							onClick: () => {
+								open_panel();
+								open_collaborate_menu();
+							},
+						});
+					});
 			}
 			lastKnownDeptRequestUnread = current;
 		});
@@ -2728,13 +2812,11 @@
 
 		if (data.change === "added") {
 			play_notification_cue("notification");
-			const $alert = frappe.show_alert({
+			show_kashef_toast({
+				icon: "list-checks",
 				message: __("{0} {1} needs your approval", [data.reference_doctype, data.reference_name]),
-				indicator: "orange",
+				onClick: () => open_approval_from_notification(data.reference_doctype, data.reference_name),
 			});
-			$alert
-				.css("cursor", "pointer")
-				.on("click", () => open_approval_from_notification(data.reference_doctype, data.reference_name));
 		}
 
 		if (state.view !== "approvals") return;
