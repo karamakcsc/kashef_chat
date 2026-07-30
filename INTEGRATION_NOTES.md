@@ -2889,3 +2889,150 @@ docstring was updated to remove the outdated "native Desk approvals only
 show up on next refresh" caveat -- all four notification sources are now
 genuinely realtime regardless of which UI (kashef_chat or Desk's own) an
 action is taken through.
+
+## Security hardening pass -- 9 defensive fixes, one real pre-existing bug found while verifying
+
+A dedicated hardening pass, explicitly scoped to defensive additions and
+validation tightening only -- no feature, UI, business-logic, or public
+whitelisted-signature changes. Each item below was verified against real
+(or deliberately disposable) data, not just read-through -- one of those
+verifications caught a genuine, previously-unnoticed bug.
+
+1. **Attachment URL validation for AI-chat.** `api/chat.py`'s `send_message`
+   persisted a client-supplied `attachments[].url` with no check it
+   corresponded to a real `File`. `api/collaborate.py` already had this
+   check (`_validate_attachment`) for room attachments. Extracted it,
+   unchanged, into `kashef_chat/utils/attachments.py` and imported it back
+   into `collaborate.py` under its old private name (zero call-site
+   changes there) and into `chat.py`'s new `_validate_attachments()`,
+   called right after parsing in `send_message` (the only chat.py entry
+   point that accepts attachments -- `edit_and_resend`/`regenerate` don't).
+   Verified: a real `.png` (an allowed type) validates and passes; a
+   fabricated URL is rejected with `ValidationError`. Side effect worth
+   flagging explicitly: AI-chat attachments are now subject to the site's
+   configured Collaborate attachment rules (extension allowlist, size cap)
+   for the first time -- previously unrestricted. Given the instruction was
+   to reuse the exact same helper, this is the intended tightening, not an
+   accident, but it's a real behavior change if anyone's been attaching a
+   type outside `pdf/png/jpg/jpeg/xlsx` via AI chat specifically.
+
+2. **Voice upload max size.** `api/voice.py`'s `transcribe_audio()` only
+   had a minimum-size check. Added `MAX_AUDIO_BYTES = 25 * 1024 * 1024`
+   (Whisper's own hard limit). A fast-path check against
+   `frappe.local.request.content_length` rejects an obviously-oversized
+   upload before any read; the actual guarantee against a memory spike is
+   `uploaded.stream.read(MAX_AUDIO_BYTES + 1)` -- bounding the read itself
+   rather than trusting the (spoofable/sometimes-absent) header alone.
+   Verified with a fake 30 MB stream: rejected cleanly, and the stream was
+   never asked to serve more than the cap.
+
+3. **Export/email caps and recipient validation.** `api/export.py`'s three
+   endpoints had no row/column cap and `send_table_email` accepted any
+   free-text recipient, making it an arbitrary-external-address relay.
+   Added `MAX_EXPORT_ROWS`/`MAX_EXPORT_COLUMNS` (5,000/50) and
+   `_validate_recipient()` (own address or an existing enabled `User`
+   only) -- no new role gate, matching the instruction that any logged-in
+   user emailing data they can already view stays in scope. Verified each
+   check directly: over-cap rejected, normal-size passes, unknown
+   recipient rejected, own address and a real user both accepted.
+
+4. **Room-chat write/delete scoped to the actual owner -- and a real bug
+   found while verifying it.** `message_has_permission`/
+   `room_member_has_permission` ignored `permission_type` entirely, so any
+   room member could write/delete any message or membership row in that
+   room, not just their own. Added an ownership check for `write`/`delete`
+   (System Manager still overrides, matching this file's existing
+   pattern), leaving `read` untouched.
+
+   **While verifying this against real data, the fix appeared to do
+   nothing at all** -- a non-owner could still edit/delete another user's
+   message. Root cause, found by reading `frappe/permissions.py`'s
+   `has_controller_permissions()` directly rather than assuming: Frappe's
+   controller-permission dispatcher calls every custom `has_permission`
+   hook as `frappe.call(method, doc=doc, ptype=ptype, user=user,
+   debug=debug)` -- the keyword is **`ptype`**, not `permission_type`.
+   `frappe.call()` uses `get_newargs()` to silently drop any keyword the
+   target function doesn't declare (confirmed in `frappe/__init__.py`), so
+   every `*_has_permission` function in this file -- not just the two
+   touched by this fix, all five, predating this pass entirely -- has
+   always silently received `permission_type=None` in real use, no matter
+   what was actually being checked. Renamed the parameter to `ptype` in
+   all five functions (only two have logic depending on its value; the
+   other three keep the corrected name for consistency/no future footgun,
+   with zero behavior change since they never branched on it).
+
+   Verified end to end with two disposable, non-System-Manager test users
+   (this POC site's only enabled accounts all happen to carry System
+   Manager, which bypasses the check entirely and would have made the
+   test misleadingly pass either way -- worth knowing if this project ever
+   needs a genuine "ordinary user" test again): non-owner blocked from
+   editing/deleting another user's message and from editing another
+   user's room-member row; owner unaffected on their own rows; read
+   unaffected for a fellow member; System Manager/Administrator override
+   preserved. One earlier "failing" case in this same verification turned
+   out to be a bug in the *test script* itself (forgot to switch back to
+   the right user before a sub-check), not the fix -- worth noting since
+   it's easy to misdiagnose a test bug as a product bug when both are
+   freshly written in the same pass.
+
+5. **System prompt: retrieved data is data, not instructions.** Added RULE
+   0.3 (prompt-injection defense-in-depth, additive only, no change to the
+   create/submit/cancel confirmation flow) directly after RULE 0.2 in
+   `default_system_prompt.py`. Since `seed_system_prompt()` only fills the
+   live `Kashef Chat Settings.system_prompt` field when empty, the source
+   constant change alone wouldn't reach this site's already-populated
+   field -- confirmed the live value was still byte-for-byte the
+   (previously-fixed) untouched default before applying the same update
+   directly to it (snapshotted first), consistent with how every prior
+   system-prompt edit this project has made was handled.
+
+6. **`notes_store` ownership hardening -- partial, by design.** Added an
+   internal `_get_owned_note()` check inside `create_or_update()` --
+   every current caller (`api/chat.py`) already owner-checks via
+   `get_session()` earlier in the same request when `note_name` is
+   truthy, so this is pure defense-in-depth with zero behavior change for
+   any real call site. **Deliberately did NOT add the same check to
+   `get_session_raw()`**, despite the fix instruction listing it
+   alongside `create_or_update()` -- that function's own docstring
+   explains it's used by `api/collaborate.py`'s `get_shared_conversation()`
+   specifically *because* the viewer of a shared AI conversation is never
+   the Note's own owner (they're authorized instead via the shared
+   message's own `has_permission` check, one layer up). Adding an
+   ownership check there would have broken "Share this conversation" --
+   a real, working feature -- for every legitimate use of it. This is
+   exactly the "stop and flag instead of guessing" case the brief asked
+   for, not an oversight.
+
+7. **Dependency pins.** `anthropic`/`openai`/`reportlab`/`arabic-reshaper`/
+   `python-bidi` changed from floating `>=` to exact `==`, pinned to
+   whatever `pip show` reported as actually installed on this bench
+   (0.120.0/2.49.0/5.0.0/3.0.1/0.6.11) -- no upgrade, just removing the
+   floating range. No lockfile (`uv.lock`/`requirements.txt`) exists
+   alongside `pyproject.toml` on this app, so nothing further to
+   regenerate.
+
+8. **SQL-escape regression comments.** Added
+   `# SECURITY: value MUST pass through frappe.db.escape() before
+   interpolation here -- do not remove` directly above all five
+   `frappe.db.escape(user)` call sites in
+   `kashef_chat/collaborate/permissions.py`'s `*_permission_query_conditions`
+   functions -- documentation only, these f-string query fragments were
+   already safe and are left structurally unchanged.
+
+9. **`run_python_code` prompt wording.** Reworded the two "security block"
+   framing sentences in `default_system_prompt.py`'s banned-words section
+   to "Frappe Assistant Core's own execution environment restricts this,"
+   removing the implication that this repo itself enforces/guarantees the
+   restriction. The list of discouraged patterns (`requests`, `socket`,
+   `subprocess`, `os.system`) is unchanged. Synced to the live system
+   prompt in the same pass as item 5, for the same seed-only-if-empty
+   reason.
+
+**Verification, in full**, all via disposable data with confirmed cleanup
+(no real users, rooms, messages, or files left behind): real-vs-fabricated
+attachment URLs; oversized voice upload; export/email caps and recipient
+allowlist; the full write/delete/read/admin-override matrix for Fix 4
+(including the `ptype` bug and its discovery); `notes_store` owner-vs-non-owner
+update attempt; pinned versions cross-checked against `pip show`; all
+touched modules import cleanly and the live system prompt renders through
+the real `_render_system_prompt()` path with both new rules present.

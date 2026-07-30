@@ -6,6 +6,7 @@ from frappe import _
 from kashef_chat.api import agent as agent_loop
 from kashef_chat.collaborate import settings as permissions_settings
 from kashef_chat.history import notes_store
+from kashef_chat.utils.attachments import validate_attachment
 
 SYSTEM_CONTEXT_PLACEHOLDER = "{{SYSTEM_CONTEXT}}"
 CANCEL_CACHE_PREFIX = "kashef_chat:cancel:"
@@ -85,6 +86,7 @@ def cancel_generation(request_id):
 def send_message(session_name=None, message="", attachments=None, provider=None, request_id=None):
 	message = (message or "").strip()
 	attachments = _parse_attachments(attachments)
+	_validate_attachments(attachments)
 	if not message and not attachments:
 		frappe.throw(_("Message cannot be empty"))
 
@@ -226,6 +228,18 @@ def _parse_attachments(attachments):
 	if isinstance(attachments, str):
 		attachments = json.loads(attachments)
 	return attachments
+
+
+def _validate_attachments(attachments):
+	"""Every attachment claiming a saved-to-ERPNext `url` must actually
+	correspond to a real, accessible File document -- same check
+	api/collaborate.py's room attachments already go through (see
+	kashef_chat/utils/attachments.py). Base64-embedded attachments (no
+	`url`, used when the client's own upload failed) aren't a persistence
+	concern here and are left untouched."""
+	for a in attachments:
+		if a.get("url"):
+			validate_attachment(a["url"])
 
 
 def _build_llm_user_message(message, attachments):

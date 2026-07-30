@@ -22,6 +22,7 @@ from frappe.utils import get_fullname
 from kashef_chat.collaborate import settings as permissions_settings
 from kashef_chat.collaborate.department import resolve_department_primary_user, resolve_department_users
 from kashef_chat.history import notes_store
+from kashef_chat.utils.attachments import validate_attachment as _validate_attachment
 
 ROOM_DOCTYPE = "Kashef Chat Room"
 ROOM_MEMBER_DOCTYPE = "Kashef Chat Room Member"
@@ -98,28 +99,10 @@ def _serialize_message(doc):
 	}
 
 
-def _validate_attachment(file_url):
-	rules = permissions_settings.get_attachment_rules()
-	if not rules["allow_attachments"]:
-		frappe.throw(_("Attachments are not allowed"))
-
-	file_info = frappe.db.get_value(
-		"File", {"file_url": file_url}, ["file_size", "file_name"], as_dict=True
-	)
-	if not file_info:
-		frappe.throw(_("Attached file was not found"))
-
-	max_bytes = (rules["max_attachment_size_mb"] or 10) * 1024 * 1024
-	if file_info.file_size and file_info.file_size > max_bytes:
-		frappe.throw(
-			_("Attachment exceeds the maximum size of {0} MB").format(rules["max_attachment_size_mb"])
-		)
-
-	if rules["allowed_attachment_types"]:
-		name = file_info.file_name or ""
-		ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-		if ext not in rules["allowed_attachment_types"]:
-			frappe.throw(_("Attachment type .{0} is not allowed").format(ext or "?"))
+# _validate_attachment itself now lives in kashef_chat/utils/attachments.py
+# (imported above as _validate_attachment) so api/chat.py's AI-chat
+# attachments can go through the exact same check instead of a second,
+# independent implementation.
 
 
 def _notify_room_message(room, msg):

@@ -29,6 +29,7 @@ def direct_message_permission_query_conditions(user=None):
 	if _is_system_manager(user):
 		return ""
 
+	# SECURITY: value MUST pass through frappe.db.escape() before interpolation here -- do not remove
 	user_esc = frappe.db.escape(user)
 	return (
 		f"(`tabKashef Chat Direct Message`.sender = {user_esc}"
@@ -36,7 +37,7 @@ def direct_message_permission_query_conditions(user=None):
 	)
 
 
-def direct_message_has_permission(doc, user=None, permission_type=None):
+def direct_message_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
@@ -48,6 +49,7 @@ def department_request_permission_query_conditions(user=None):
 	if _is_system_manager(user):
 		return ""
 
+	# SECURITY: value MUST pass through frappe.db.escape() before interpolation here -- do not remove
 	user_esc = frappe.db.escape(user)
 	return (
 		f"(`tabKashef Chat Department Request`.raised_by = {user_esc}"
@@ -58,7 +60,7 @@ def department_request_permission_query_conditions(user=None):
 	)
 
 
-def department_request_has_permission(doc, user=None, permission_type=None):
+def department_request_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
@@ -85,6 +87,7 @@ def room_permission_query_conditions(user=None):
 	if _is_system_manager(user):
 		return ""
 
+	# SECURITY: value MUST pass through frappe.db.escape() before interpolation here -- do not remove
 	user_esc = frappe.db.escape(user)
 	return (
 		f"(`tabKashef Chat Room`.type = 'Public'"
@@ -94,7 +97,7 @@ def room_permission_query_conditions(user=None):
 	)
 
 
-def room_has_permission(doc, user=None, permission_type=None):
+def room_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
@@ -111,6 +114,7 @@ def room_member_permission_query_conditions(user=None):
 	if _is_system_manager(user):
 		return ""
 
+	# SECURITY: value MUST pass through frappe.db.escape() before interpolation here -- do not remove
 	user_esc = frappe.db.escape(user)
 	return (
 		f"(`tabKashef Chat Room Member`.user = {user_esc}"
@@ -123,10 +127,16 @@ def room_member_permission_query_conditions(user=None):
 	)
 
 
-def room_member_has_permission(doc, user=None, permission_type=None):
+def room_member_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
+	# Any current room member may READ another member's row (needed to see
+	# who else is in the room) -- but only the row's own user may WRITE/
+	# DELETE it, e.g. leaving/muting is a per-member action, not something
+	# any fellow member should be able to do to someone else's row.
+	if ptype in ("write", "delete"):
+		return doc.user == user
 	if doc.user == user:
 		return True
 	if _is_public_room(doc.room):
@@ -139,6 +149,7 @@ def message_permission_query_conditions(user=None):
 	if _is_system_manager(user):
 		return ""
 
+	# SECURITY: value MUST pass through frappe.db.escape() before interpolation here -- do not remove
 	user_esc = frappe.db.escape(user)
 	return (
 		f"(`tabKashef Chat Message`.room in ("
@@ -150,10 +161,15 @@ def message_permission_query_conditions(user=None):
 	)
 
 
-def message_has_permission(doc, user=None, permission_type=None):
+def message_has_permission(doc, user=None, ptype=None):
 	user = user or frappe.session.user
 	if _is_system_manager(user):
 		return True
+	# Any current room member may READ a message (existing design, unchanged
+	# below) -- but only the message's own sender may WRITE/DELETE it, e.g.
+	# a fellow room member editing/removing someone else's message.
+	if ptype in ("write", "delete"):
+		return doc.sender == user
 	if _is_public_room(doc.room):
 		return True
 	return _is_room_member(doc.room, user)

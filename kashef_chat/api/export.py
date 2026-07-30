@@ -58,11 +58,40 @@ DEJAVU_REGULAR = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 DEJAVU_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 ARABIC_RX = re.compile("[" + chr(0x0590) + "-" + chr(0x08FF) + "]")
 
+# Caps on what a single export/email request can build -- these are chat
+# table exports (a handful to a few hundred rows in normal use), not a bulk
+# reporting tool, so an unbounded rows/headers list is only ever a way to
+# force this endpoint into doing disproportionate PDF/Excel-generation work.
+MAX_EXPORT_ROWS = 5000
+MAX_EXPORT_COLUMNS = 50
+
 _fonts_registered = False
 
 
 def _parse(value):
 	return json.loads(value) if isinstance(value, str) else value
+
+
+def _validate_table_size(headers, rows):
+	if headers and len(headers) > MAX_EXPORT_COLUMNS:
+		frappe.throw(_("Cannot export more than {0} columns").format(MAX_EXPORT_COLUMNS))
+	if rows and len(rows) > MAX_EXPORT_ROWS:
+		frappe.throw(_("Cannot export more than {0} rows").format(MAX_EXPORT_ROWS))
+
+
+def _validate_recipient(recipient):
+	"""Only the acting user's own address or another real, enabled User on
+	this site -- closes the arbitrary-external-address relay without
+	changing who can use this feature (any logged-in user emailing data
+	they already have access to view is still in-scope, per @frappe.whitelist())."""
+	recipient = (recipient or "").strip()
+	if not recipient:
+		frappe.throw(_("Recipient is required"))
+	if recipient == frappe.session.user:
+		return
+	if frappe.db.exists("User", {"email": recipient, "enabled": 1}):
+		return
+	frappe.throw(_("Recipient must be your own email address or an existing user in the system"))
 
 
 def _safe_filename(name):
@@ -128,6 +157,7 @@ def _build_table_pdf(headers, rows, title=None):
 def export_table_pdf(headers, rows, title=None):
 	headers = _parse(headers)
 	rows = _parse(rows)
+	_validate_table_size(headers, rows)
 	pdf = _build_table_pdf(headers, rows, title)
 	frappe.local.response.filename = f"{_safe_filename(title)}.pdf"
 	frappe.local.response.filecontent = pdf
@@ -138,14 +168,17 @@ def export_table_pdf(headers, rows, title=None):
 def export_table_excel(headers, rows, filename=None):
 	headers = _parse(headers)
 	rows = _parse(rows)
+	_validate_table_size(headers, rows)
 	data = [headers] + rows
 	build_xlsx_response(data, _safe_filename(filename))
 
 
 @frappe.whitelist()
 def send_table_email(recipient, subject, headers, rows, title=None):
+	_validate_recipient(recipient)
 	headers = _parse(headers)
 	rows = _parse(rows)
+	_validate_table_size(headers, rows)
 	pdf = _build_table_pdf(headers, rows, title)
 
 	frappe.sendmail(

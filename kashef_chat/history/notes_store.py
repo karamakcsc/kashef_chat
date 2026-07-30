@@ -59,11 +59,16 @@ def parse_content(raw):
 
 def create_or_update(note_name, messages, first_user_message=None):
 	"""Creates the Note on the first turn, updates content only afterwards
-	(title is never changed after creation, matching the mobile app)."""
+	(title is never changed after creation, matching the mobile app). Every
+	current caller (api/chat.py) already calls get_session() -- which itself
+	owner-checks via _get_owned_note() -- earlier in the same request
+	whenever note_name is truthy, so this repeats that same check internally
+	only as defense-in-depth against a future caller that might skip it, not
+	because any existing call site currently relies on skipping it."""
 	content = build_content(messages)
 
 	if note_name:
-		note = frappe.get_doc("Note", note_name)
+		note = _get_owned_note(note_name, frappe.session.user)
 		note.content = content
 		note.save(ignore_permissions=True)
 		return note.name

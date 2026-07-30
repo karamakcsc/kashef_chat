@@ -72,6 +72,10 @@ TRANSCRIBE_PROMPT = (
 # recordings are left to OpenAI's own response (empty transcript / error),
 # handled below same as any other transcription failure.
 MIN_AUDIO_BYTES = 200
+# Whisper's own hard limit on the transcription endpoint -- rejected here,
+# before the recording is fully read into memory or forwarded, rather than
+# letting OpenAI's own API reject it after the upload/read cost is spent.
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
 
 
 def _whisper_api_key():
@@ -136,7 +140,18 @@ def transcribe_audio():
 	if not uploaded:
 		frappe.throw(_("No audio file received"))
 
-	audio_bytes = uploaded.stream.read()
+	# Fast-path rejection from the Content-Length header when present, so an
+	# obviously-oversized upload never even starts being read. Not relied on
+	# alone (it can be absent, e.g. chunked transfer encoding, or spoofed) --
+	# the bounded .read() below is what actually guarantees memory usage
+	# never exceeds MAX_AUDIO_BYTES + 1 regardless of what the header says.
+	content_length = frappe.local.request.content_length
+	if content_length and content_length > MAX_AUDIO_BYTES:
+		frappe.throw(_("Recording is too large. Please try a shorter recording."))
+
+	audio_bytes = uploaded.stream.read(MAX_AUDIO_BYTES + 1)
+	if len(audio_bytes) > MAX_AUDIO_BYTES:
+		frappe.throw(_("Recording is too large. Please try a shorter recording."))
 	if not audio_bytes or len(audio_bytes) < MIN_AUDIO_BYTES:
 		frappe.throw(_("Recording is too short or empty. Please try again."))
 
