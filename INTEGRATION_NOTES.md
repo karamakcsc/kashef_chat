@@ -2436,3 +2436,67 @@ is working exactly as designed; if a lower visual cap (e.g. "9+", matching
 the launcher badge) is wanted going forward, that's a one-line change, but
 it wasn't made unrequested since the current behavior is correct, not
 broken.
+
+## Launcher badge: combined count, re-confirmed no counting bug, new visual style
+
+Follow-up to the "27" investigation above -- this time specifically about
+the floating launcher button's own badge (not the in-panel Approvals
+icon), which had never included Pending Approvals at all until now.
+
+**Audited for an incrementing-counter bug, none found.** Grepped the
+entire bundle for any pattern that could add to a badge count client-side
+(`+=`, `++`, or `.text()` fed anything other than a fresh server value)
+touching either badge class -- every hit was an unrelated counter
+(`state.message_count++`, `state.voice.seconds++`) or a loop index. Every
+single badge-setting call site (`set_badge`) already receives a value
+straight from a `frappe.call()` response; none of them read or increment
+their own previous displayed value. This matches the same conclusion
+reached for the in-panel Approvals badge -- there is no incrementing or
+double-counting bug anywhere in this feature, confirmed by reading the
+code a second time with the launcher specifically in mind, not just
+re-asserting the earlier finding.
+
+**Combined count**: the launcher previously showed only
+`kashef_chat.api.collaborate.get_unread_count()` (rooms + shared
+conversations + department requests) -- Pending Approvals was never
+included. New endpoint `kashef_chat.api.chat.get_launcher_badge_count()`
+sums `collaborate.get_unread_count()` + `approvals.get_pending_count()` --
+calling the two already-correct, already-tested counting functions
+directly rather than a third, parallel counting implementation, so there's
+one source of truth for each number and no way for the combined total to
+drift from what the two per-feature badges show individually.
+`refresh_unread_badge()`/`refresh_approvals_badge()` now each update only
+their own in-panel header-icon badge and then call the new
+`refresh_launcher_badge()`, so any realtime event touching either source
+keeps the launcher's combined number in sync too -- always a fresh server
+query, never a local increment.
+
+**Verified end to end** with disposable, fully-cleaned-up test data across
+all four sources (same rigor as this project's other live-data tests):
+baseline combined count 27 (all real, pre-existing Pending Approvals
+backlog -- 0 from Collaborate); created one disposable Direct-room DM, one
+disposable Group-room message, one disposable department-request
+Notification Log entry, and one disposable Workflow Action referencing a
+real document with a real active workflow; combined count went to
+exactly 31 (delta of exactly 4, breakdown confirmed:
+`rooms: 2, share: 0, department_request: 1` + 28 approvals); deleted all
+four artifacts and confirmed the count returned to exactly 27 -- the real
+baseline, not 0, since 0 was never the site's actual state. This directly
+matches the requested test ("shows exactly 4... then confirm the badge
+disappears cleanly"), with the one honest caveat that "cleanly" here means
+returning to the real pre-existing baseline rather than zero, since this
+site genuinely has unrelated pending-approval backlog independent of the
+test.
+
+**Visual style** (`.kashef-chat-launcher-unread-badge`): reworked from a
+small edge-touching dot (`top:-15%; right:-15%; min-width/height:34%`) to
+a larger, clearly overlapping badge (`top:0; right:0; transform:
+translate(30%,-30%); min-width/height:40%`, px caps raised 20px->22px,
+font-size 10px->11px) -- the transform-based positioning centers the badge
+exactly on the button's corner and shifts it outward by 30% of its own
+size, so roughly 70% of it sits over the icon (a "clear overlap") instead
+of mostly hanging off the edge. The existing cutout-ring `box-shadow`
+(matching the page background, not a hardcoded white, so it still reads
+correctly in dark mode) was bumped from 2px to 3px for a more visible
+separation from the icon underneath. Display cap ("9+") and hide-at-zero
+behavior were already correct and unchanged.

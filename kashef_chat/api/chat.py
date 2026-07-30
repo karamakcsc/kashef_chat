@@ -34,6 +34,23 @@ def get_settings():
 
 
 @frappe.whitelist()
+def get_launcher_badge_count():
+	"""Single combined total for the floating launcher button's badge --
+	sums every independent notification source into one number: Collaborate
+	(rooms + shared conversations + department requests, via
+	api.collaborate.get_unread_count) and Pending Approvals (via
+	api.approvals.get_pending_count). Each source's own header icon inside
+	the open panel still shows its own separate count -- this endpoint
+	exists only for the one combined number the launcher itself shows
+	while the panel is closed, so there's a single source of truth doing
+	the actual counting (this just adds two already-correct totals
+	together) rather than a second, parallel counting implementation."""
+	from kashef_chat.api import approvals, collaborate
+
+	return collaborate.get_unread_count() + approvals.get_pending_count()
+
+
+@frappe.whitelist()
 def list_sessions():
 	return notes_store.list_sessions(frappe.session.user)
 

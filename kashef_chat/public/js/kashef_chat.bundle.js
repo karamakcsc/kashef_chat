@@ -1173,24 +1173,34 @@
 		$micBtn.toggle(!!enabled);
 	}
 
-	// One combined count (kashef_chat.api.collaborate.get_unread_count)
-	// drives two badges: the Collaborate header icon inside the open panel,
-	// and the floating launcher button's badge, visible when the panel is
-	// closed. Same count, different display caps -- the launcher badge is
-	// much smaller, so it caps at "9+" instead of "99+".
+	// Collaborate's own count drives just its own header icon badge (the
+	// launcher's combined total is a separate, real aggregation -- see
+	// refresh_launcher_badge -- not derived from this number alone
+	// anymore, since it must also include Pending Approvals).
 	function refresh_unread_badge() {
 		frappe.call({ method: "kashef_chat.api.collaborate.get_unread_count" }).then((r) => {
-			const n = r.message || 0;
-			// Scoped to .btn-collaborate specifically -- .btn-approvals has its
-			// own, unrelated badge using the same CSS class (same red-pill look).
-			set_badge($panel.find(".btn-collaborate .kashef-chat-collab-badge"), n, 99);
-			set_badge($launcher.find(".kashef-chat-launcher-unread-badge"), n, 9);
+			set_badge($panel.find(".btn-collaborate .kashef-chat-collab-badge"), r.message || 0, 99);
 		});
+		refresh_launcher_badge();
 	}
 
 	function refresh_approvals_badge() {
 		frappe.call({ method: "kashef_chat.api.approvals.get_pending_count" }).then((r) => {
 			set_badge($panel.find(".btn-approvals .kashef-chat-collab-badge"), r.message || 0, 99);
+		});
+		refresh_launcher_badge();
+	}
+
+	// The launcher button's own badge is a real combined total (Collaborate
+	// + Pending Approvals), always recomputed server-side from actual
+	// unread/pending state (kashef_chat.api.chat.get_launcher_badge_count)
+	// -- never incremented client-side on a realtime event, so there's no
+	// way for it to drift from what's actually unread/pending. Called
+	// whenever either source's own badge is refreshed, so any event
+	// touching either one keeps this number in sync too.
+	function refresh_launcher_badge() {
+		frappe.call({ method: "kashef_chat.api.chat.get_launcher_badge_count" }).then((r) => {
+			set_badge($launcher.find(".kashef-chat-launcher-unread-badge"), r.message || 0, 9);
 		});
 	}
 

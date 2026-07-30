@@ -110,31 +110,38 @@
 // Red unread-count badge -- top-right corner, purely an overlay on top of
 // the existing icon/sparkle (neither is touched). Sized as a percentage of
 // the button's own box (its containing block) rather than fixed px, so it
-// stays proportionate -- and doesn't creep over the icon underneath -- if
-// the launcher's own size ever changes (e.g. a smaller-screen breakpoint),
-// with a small px cap so it can't balloon past a sane size either way.
+// stays proportionate if the launcher's own size ever changes (e.g. a
+// smaller-screen breakpoint), with a small px cap so it can't balloon past
+// a sane size either way. Deliberately large/bold (~40% of the icon) with
+// a clear overlap onto the icon itself (top:0/right:0 + an outward
+// translate, rather than sitting just outside the button's edge) --
+// matches how a real notification badge reads: unmissable, not a subtle
+// dot.
 .kashef-chat-launcher-unread-badge {
 	position: absolute;
-	top: -15%;
-	right: -15%;
-	min-width: 34%;
-	height: 34%;
-	max-width: 20px;
-	max-height: 20px;
+	top: 0;
+	right: 0;
+	transform: translate(30%, -30%);
+	min-width: 40%;
+	height: 40%;
+	max-width: 22px;
+	max-height: 22px;
 	padding: 0 4px;
 	box-sizing: border-box;
 	border-radius: 999px;
 	background: var(--red-500, #e03636);
 	color: var(--neutral, #fff);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 700;
 	line-height: 1;
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	// Cutout ring matching the page background it sits on (not a themed
-	// surface -- this badge floats directly on the Desk page, not a card).
-	box-shadow: 0 0 0 2px var(--bg-color, #fff);
+	// surface -- this badge floats directly on the Desk page, not a card) --
+	// 3px so it reads as a clearly distinct layer on top of the icon,
+	// rather than blending into it.
+	box-shadow: 0 0 0 3px var(--bg-color, #fff);
 	pointer-events: none;
 }
 

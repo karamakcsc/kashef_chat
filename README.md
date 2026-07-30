@@ -54,7 +54,10 @@ live "resolved" push does and doesn't fire).
 Both bell-icon (Notification Log) and realtime (Socket.IO) notifications
 are wired up, with click-through back into the right room/screen, and
 three short synthesized sound cues (send/receive/generic) gated by a
-global switch plus per-room mute.
+global switch plus per-room mute. The floating launcher button's own
+badge is one combined total across every source (Chats, shared
+conversations, department requests, Pending Approvals) — each source's
+own header icon inside the open panel still shows its own separate count.
 
 ### Prerequisites
 
