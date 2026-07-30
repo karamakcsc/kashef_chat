@@ -30,6 +30,8 @@ call or tool execution -- neither does the mobile app.
 
 import json
 
+import frappe
+
 from kashef_chat.integrations import fac_bridge
 from kashef_chat.llm.factory import get_provider
 
@@ -123,6 +125,16 @@ def _execute_and_truncate(call):
 	try:
 		output = _to_text(fac_bridge.execute_tool(call["name"], call["input"]))
 	except Exception as e:
+		# frappe.throw() (which FAC's own tool argument validation uses)
+		# queues a client-visible message via frappe.msgprint's side channel
+		# -- the Frappe response builder includes it in __server_messages
+		# and the client pops it up as a dialog *regardless of whether the
+		# exception it also raised is caught here*. Without clearing it, a
+		# validation error inside a single tool call (e.g. a malformed
+		# argument) surfaces as a page-breaking "Message" dialog on top of
+		# the chat, even though the error is already being handled
+		# gracefully as an in-conversation "Tool error: ..." string below.
+		frappe.clear_messages()
 		output = f"Tool error: {e}"
 	return _truncate(output)
 

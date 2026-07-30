@@ -2243,3 +2243,63 @@ separately rather than both disabled reflexively:
   app's own file-handling workflow depends on; the plugin itself was never
   disabled wholesale, only the two individually-configurable tools within
   it were evaluated on their own merits.
+
+## Bug: a tool-call validation error popped up as a page-level dialog
+
+Screenshot report: asking "how many records in Lima Document" produced two
+"Ran run_python_code" pills, a correct final answer ("There are 3 Lima
+Document records"), but also an unrelated `frappe` "Message" dialog reading
+"Invalid type for field data_query: expected object" -- a real Frappe
+error dialog breaking out on top of the whole Desk page, not contained in
+the chat.
+
+Root cause, found by grepping Frappe Assistant Core for that exact string
+(`frappe_assistant_core/core/base_tool.py`'s `validate_arguments()`):
+`run_python_code`'s own input schema declares an optional `data_query`
+object parameter (`{doctype, fields, filters, limit}`); the model passed
+something of the wrong type for it (almost certainly a JSON string instead
+of a real nested object -- a common failure mode for nested tool-call
+arguments), and FAC's schema validation rejected it via `frappe.throw(...)`.
+
+`api/agent.py`'s `_execute_and_truncate()` already wraps every tool call in
+a broad `try/except`, converting any exception into an in-conversation
+`"Tool error: ..."` string fed back to the model (exactly the graceful
+handling this is supposed to have) -- so why did a dialog still appear?
+Because `frappe.throw()` doesn't only raise an exception: internally it
+calls `frappe.msgprint(..., raise_exception=...)`, which unconditionally
+appends the message to `frappe.message_log` *before* raising -- and that
+log gets flushed into the response's `__server_messages` regardless of
+whether something later up the call stack catches the exception. Verified
+directly: reproduced the exact scenario in a `bench console` session,
+confirming `frappe.message_log` already contained the message immediately
+after the `throw()`, independent of whether the surrounding `try/except`
+ever ran. Catching the Python exception was never enough on its own.
+
+Fixed by calling `frappe.clear_messages()` in the same `except` block,
+right where the error is converted to the contained `"Tool error: ..."`
+string -- the message is already being surfaced properly (in-conversation,
+recoverable, visible to both the user and the next model turn), so the
+raw duplicate dialog is purged rather than shown. Scoped narrowly to this
+one call site on purpose: `api/chat.py`'s own broader top-level
+`try/except` around the whole provider call is a *different* case (a
+genuine whole-request failure that should surface as a real error), and
+`api/approvals.py`'s mutation endpoints deliberately re-raise
+`frappe.ValidationError` as-is for the same reason (a failed user-
+initiated action should show its real message) -- neither of those needed
+or got this treatment.
+
+Caught during testing, not assumed: the initial fix added
+`frappe.clear_messages()` without adding `import frappe` to
+`api/agent.py` (a module that had never needed the `frappe` import
+before), which would have crashed the function with a `NameError` — worse
+than the original bug. Found by actually exercising the fixed function in
+`bench console` with a simulated tool failure before considering this
+done, not by reasoning about the diff alone.
+
+Also added a short, explicit warning to the `run_python_code` prompt
+section: never use the separate `data_query` argument at all (it must be
+a real nested object, not a string, and is redundant with just calling
+`frappe.get_list(...)` directly inside `code`, which the prompt's own
+"CORRECT example" already demonstrates) -- reduces how often this
+particular validation error occurs in the first place, on top of ensuring
+it's harmless in the chat when it does.

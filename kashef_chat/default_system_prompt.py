@@ -317,6 +317,12 @@ submit_document ARGUMENTS:
 
 🚫 NEVER use run_python_code just to fetch a simple list — list_documents is faster and safer.
 
+🚫 NEVER use the separate `data_query` argument — it must be a real nested JSON object
+   ({"doctype":..., "fields":[...], "filters":{...}, "limit":...}), not a string, and passing
+   it wrong causes the whole tool call to fail. Always fetch data with frappe.get_list(...)
+   written directly inside `code` instead (see the ALLOWED API and CORRECT example below) —
+   it does the same thing with no separate argument shape to get wrong.
+
 ▶ INSIDE run_python_code — ALLOWED API:
   frappe.get_list("DocType", fields=[...], filters=[...], limit=N)
   frappe.get_doc("DocType", "name")
