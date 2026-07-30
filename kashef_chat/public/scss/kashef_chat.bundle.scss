@@ -865,9 +865,16 @@
 }
 
 .kashef-chat-approval-field-label {
-	flex-shrink: 0;
-	width: 40%;
+	flex: 0 0 40%;
+	max-width: 40%;
 	color: var(--text-muted);
+	// Labels are humanized server-side (frappe.unscrub) so they normally
+	// wrap at a real word space like any other text -- this only kicks in
+	// as a graceful fallback for a genuinely unbreakable single long token,
+	// instead of overflowing the column, and deliberately isn't
+	// word-break: break-all, which would force ugly mid-character breaks
+	// on every normal multi-word label too.
+	overflow-wrap: break-word;
 }
 
 .kashef-chat-approval-field-value {

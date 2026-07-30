@@ -2589,13 +2589,10 @@
 			$fields.append($banner);
 		}
 
-		append_field_rows(
-			$fields,
-			[
-				{ label: __("Owner"), value: summary.owner },
-				{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
-			].concat(summary.fields || [])
-		);
+		// Only the doctype's own curated fields -- no Owner/Last-updated
+		// framework metadata rows (explicitly excluded, not merely
+		// forgotten: this is a document summary, not an audit trail).
+		append_field_rows($fields, summary.fields || []);
 
 		// Geolocation -- a simple OpenStreetMap embed (no API key needed,
 		// unlike Google's static maps) rather than raw GeoJSON or nothing.
@@ -3468,14 +3465,11 @@
 			.attr("class", "kashef-chat-doc-card-status kashef-chat-doc-card-status-" + category)
 			.text(statusText);
 
+		// Only the doctype's own curated fields -- no Owner/Last-updated
+		// framework metadata rows (explicitly excluded, not merely
+		// forgotten: this is a document summary, not an audit trail).
 		$fields.empty();
-		append_field_rows(
-			$fields,
-			[
-				{ label: __("Owner"), value: summary.owner },
-				{ label: __("Last updated"), value: summary.modified ? frappe.datetime.comment_when(summary.modified) : null },
-			].concat(summary.fields || [])
-		);
+		append_field_rows($fields, summary.fields || []);
 
 		$extra.empty();
 		(summary.geolocation_fields || []).forEach((geo) => render_doc_card_map($extra, geo));

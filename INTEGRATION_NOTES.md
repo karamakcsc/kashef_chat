@@ -2080,3 +2080,84 @@ state banner, status pill, map pin, and attachment border already routes
 through a real Frappe theme variable (confirmed against this version's
 actual `--bg-light-yellow`/`--bg-green`/`--alert-bg-danger`/`--blue-500`/
 `--red-500` values, not assumed).
+
+## Four issues found in the actual rendered Document Viewer
+
+### 1 & 2. "Owner"/"Last updated" weren't a skip-list bug at all -- they were hardcoded JS rows, and one leaked raw HTML
+
+The report assumed the backend's `_SKIP_FIELDNAMES` wasn't excluding
+`owner`/`modified`. It was -- those two rows were never sourced from
+`summary.fields` (the skip-listed, backend-selected set) in the first
+place. `render_approval_fields()`/`render_document_card_summary()` were
+each hardcoding their own extra `{label: "Owner", value: summary.owner}`/
+`{label: "Last updated", value: ...}` rows client-side, unconditionally,
+on top of whatever the backend returned -- added in an earlier pass as
+"still generically useful metadata" without the user having asked for
+them. Removed both, from both callers.
+
+The "Last updated" row is also what caused issue 2: its value was
+`frappe.datetime.comment_when(summary.modified)`, which returns an actual
+`<span class="frappe-timestamp" data-timestamp="...">2 weeks ago</span>`
+HTML string (verified by reading Frappe core, not assumed) -- built to be
+inserted with `.html()`, the way every *other* `comment_when()` call site
+in this bundle already does it (checked all four remaining call sites --
+history rows, room list, department requests, approvals list -- all
+correctly use `.html()`). This one row used `.text()` instead, which
+escapes markup for literal display rather than rendering it, so the raw
+tag string showed up as visible text -- the same class of bug as the
+`<open_document>` tag leak fixed earlier, just in a different spot.
+Removing the row removes the bug; the audit found no other `.text()`/
+`.html()` mismatch anywhere else in the file.
+
+### 3. Blank field labels now humanized, not left as raw fieldnames
+
+`geolocation_ehlu` turned out to be a real, confirmed case: that
+Geolocation field's `label` is genuinely empty in the live schema
+(`frappe.get_meta("Lima Document")` confirms `label: ''`) -- likely because
+it was added through Customize Form's quick-add UI, which auto-generates a
+fieldname (label slugified + a random 4-character suffix for uniqueness)
+independently of whether a label ends up set. The previous fallback was
+just `df.label or fieldname`, showing the raw programmatic name whenever a
+label was blank. Replaced with `df.label or frappe.unscrub(df.fieldname)`
+-- `frappe.unscrub` is Frappe core's own canonical fieldname humanizer
+(`"sales_order"` -> `"Sales Order"`, defined in `frappe/__init__.py`), not
+a hand-rolled one. Applied to all three buckets (plain fields, Geolocation,
+Signature/image) so the fallback is consistent everywhere a label could be
+missing, not just the one field that happened to surface the bug. Verified:
+`geolocation_ehlu` now returns label `"Geolocation Ehlu"` -- readable, even
+though the random `"Ehlu"` suffix itself is a real artifact of this
+specific site's field and isn't something a generic humanizer can or
+should try to detect and strip (there's no reliable way to distinguish "a
+random suffix" from "a meaningful short word" without false positives on
+genuinely short real words).
+
+The column-width side of the same report (long labels wrapping mid-word)
+was addressed at the CSS layer too, as a graceful fallback rather than
+relying on humanization alone to always produce break-at-a-space text:
+`.kashef-chat-approval-field-label` gained `overflow-wrap: break-word`
+(only engages when a single unbreakable token is wider than the column;
+does not force mid-character breaks on ordinary multi-word labels the way
+`word-break: break-all` would) and an explicit `flex: 0 0 40%` alongside
+its existing `max-width: 40%`, removing the ambiguity of a bare percentage
+`width` on a flex child.
+
+### 4. "Comments" was dropped by a fieldtype exclusion, not the 12-field cap
+
+The report's own hypothesis (the 12-field cap pushing Comments out,
+possibly fixed already by removing Owner/Last-updated) turned out not to
+be the mechanism -- worth stating plainly since it's a real, different
+answer than what was guessed, not a confirmation of the guess. Owner/
+Last-updated were never part of the capped `summary.fields` list to begin
+with (see issues 1/2 above), and Lima Document only has a handful of real
+fields well under the cap regardless. The actual cause: `comments`'s
+fieldtype is `Text Editor` (confirmed via `get_meta`), which
+`_TEXT_FIELDTYPES` deliberately excluded entirely -- rich-text fields can
+contain real HTML, and showing that raw would repeat exactly the mistake
+in issue 2. Fixed properly instead of just re-including it: a new
+`_RICH_TEXT_FIELDTYPES` bucket strips HTML tags (`_strip_html`, a small
+regex substitution -- reused defensively on every other text field's value
+too, in case a plain Data/Text field somehow contains literal markup) and
+caps the result at 300 characters with a trailing `…` before it's shown as
+a normal field row. Verified against the real document: `Comments` now
+returns `"tewtewtewtew"` (its real, if unglamorous, actual content) with
+no residual `<` anywhere in any field's value.
