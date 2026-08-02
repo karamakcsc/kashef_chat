@@ -114,13 +114,19 @@ def send_message(session_name=None, message="", attachments=None, provider=None,
 
 
 @frappe.whitelist()
-def edit_and_resend(session_name, message_index, edited_text, provider=None, request_id=None):
+def edit_and_resend(session_name, message_index, edited_text, attachments=None, provider=None, request_id=None):
 	"""Edit-and-resend, ported from the mobile app's `_editAndResend`: the
 	edited message and everything after it (both what's shown and what's fed
 	to the LLM) is discarded, then the edited text is sent as a fresh turn
 	from that point -- same net effect as mobile's remove-then-reappend
 	(there, the edited message's own slot is included in what's removed, so
-	the result is a clean replacement, not a duplicate)."""
+	the result is a clean replacement, not a duplicate).
+
+	`attachments` is optional and defaults to reusing whatever the original
+	(pre-edit) message carried -- editing only the text must not silently
+	drop an attachment. Passing an explicit empty list is still honored as
+	"remove it" (for a future UI that lets a user do that mid-edit); only a
+	genuinely missing/undefined `attachments` triggers the reuse fallback."""
 	edited_text = (edited_text or "").strip()
 	if not edited_text:
 		frappe.throw(_("Message cannot be empty"))
@@ -130,13 +136,29 @@ def edit_and_resend(session_name, message_index, edited_text, provider=None, req
 	if message_index < 0 or message_index >= len(messages) or messages[message_index]["r"] != "user":
 		frappe.throw(_("Cannot edit this message"))
 
+	if attachments is None:
+		attachments = _wire_attachments_to_api(messages[message_index].get("at"))
+	else:
+		attachments = _parse_attachments(attachments)
+	# Re-validated even when reused from the original message, not just
+	# blindly copied -- the underlying File could have been deleted since.
+	_validate_attachments(attachments)
+
 	settings = _enabled_settings()
 	prior_wire_messages = messages[:message_index]
 	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
 
-	llm_message = _build_llm_user_message(edited_text, [])
+	llm_message = _build_llm_user_message(edited_text, attachments)
 	llm_history = _wire_to_llm_history(prior_wire_messages) + [llm_message]
-	user_wire_message = notes_store.message_to_wire("user", edited_text, frappe.utils.now_datetime().isoformat())
+
+	wire_attachments = [
+		notes_store.attachment_to_wire(a["name"], a["mime"], a["url"], a.get("is_private"))
+		for a in attachments
+		if a.get("url")
+	]
+	user_wire_message = notes_store.message_to_wire(
+		"user", edited_text, frappe.utils.now_datetime().isoformat(), attachments=wire_attachments or None
+	)
 
 	return _run_agent_turn(settings, provider_row, prior_wire_messages, user_wire_message, llm_history, session_name, request_id)
 
@@ -228,6 +250,18 @@ def _parse_attachments(attachments):
 	if isinstance(attachments, str):
 		attachments = json.loads(attachments)
 	return attachments
+
+
+def _wire_attachments_to_api(wire_attachments):
+	"""Converts a persisted message's stored attachments (notes_store's
+	{n, m, u, p} wire shape -- see attachment_to_wire) back into the
+	{name, mime, url, is_private} shape _build_llm_user_message/
+	_validate_attachments expect. Used only by edit_and_resend's reuse
+	fallback -- a freshly-sent message already builds this shape itself."""
+	return [
+		{"name": a.get("n"), "mime": a.get("m"), "url": a.get("u"), "is_private": bool(a.get("p"))}
+		for a in (wire_attachments or [])
+	]
 
 
 def _validate_attachments(attachments):

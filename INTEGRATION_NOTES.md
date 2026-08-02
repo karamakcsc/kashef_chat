@@ -3133,3 +3133,101 @@ cleaned up; legacy DM creation-blocked + historical-read-preserved with a
 disposable historical row and two disposable users, fully cleaned up;
 `bench migrate` completed cleanly and `DocPerm` rows confirmed directly;
 Fix 3's functional delete check repeated for both doctypes it named.
+
+## Bug fix: attachment silently lost on "Edit and resend"
+
+Reported live on `poc.kcsc.com.jo`: sending a message with an image
+attached worked correctly, but editing that same message's text (via the
+pencil action) and resending it dropped the attachment entirely -- not
+just visually (the chip disappeared from the bubble), but from the
+model's own context (asking about the image again afterward, the
+assistant said no image had been received in the conversation at all).
+
+### Root cause -- both layers, as suspected
+
+**Backend** (`kashef_chat/api/chat.py`'s `edit_and_resend`): hardcoded
+`_build_llm_user_message(edited_text, [])` (empty attachments for the
+LLM's own context) and `notes_store.message_to_wire("user", edited_text,
+...)` with no `attachments=` kwarg at all (persisted message had no
+attachment field whatsoever). Both the model's context for the
+regenerated reply and the message actually written back to the session
+Note lost the attachment unconditionally, regardless of whether the
+original message had one.
+
+**Frontend** (`kashef_chat.bundle.js`'s `confirm_edit_message`): called
+`render_message("user", newText, null, ...)` -- hardcoded `null` for
+attachments when re-rendering the post-edit bubble, so even if the
+backend had preserved it, the UI would have hidden it anyway.
+
+Traced why the assistant claimed "no image was received... at all" (a
+stronger failure than just losing the file reference): `edit_and_resend`
+truncates history to `messages[:message_index]`, i.e. it doesn't just
+edit-in-place, it discards the original message-with-attachment and its
+reply from persisted history entirely, replacing them with the new
+attachment-less pair. A follow-up question afterward has genuinely
+nothing left in the conversation's own persisted history pointing at the
+image -- not even the assistant's own prior descriptive reply about it,
+since that reply was also at/after `message_index` and got discarded too.
+
+### Fix
+
+**Backend**: `edit_and_resend` gained an optional `attachments=None`
+parameter (backward-compatible -- omitted, it behaves exactly as before
+for messages that never had one). When `None` (genuinely not passed, as
+opposed to an explicit `[]`), it now reuses the *original* message's
+stored attachments (`messages[message_index].get("at")`, the same wire
+data the message being edited already carried), converted back from
+notes_store's `{n, m, u, p}` wire shape to the `{name, mime, url,
+is_private}` shape the rest of the send/build pipeline expects via a new
+`_wire_attachments_to_api()` helper. These reused attachments are then
+re-validated through `_validate_attachments()` (the same shared
+`kashef_chat/utils/attachments.py` check from the earlier security pass)
+-- not blindly copied, since the underlying File could have been deleted
+since the original send -- before being folded into both the LLM message
+(`_build_llm_user_message`) and the persisted wire message
+(`notes_store.message_to_wire(..., attachments=wire_attachments or
+None)`), exactly as a fresh `send_message` call would. An explicit empty
+list from the caller still means "remove it" -- only a missing/undefined
+`attachments` triggers the reuse fallback, so a future UI that lets a
+user deliberately drop an attachment mid-edit isn't blocked by this.
+
+**Frontend**: `render_message`'s existing `attachments` parameter (used
+correctly for a first-time send and for session-load, but never wired
+through the edit path) is now threaded through `build_user_actions` ->
+`start_edit_message`/`confirm_edit_message`, so `confirm_edit_message`
+re-renders the post-edit bubble with the real attachment array instead of
+`null`. Deliberately does **not** send an `attachments` param to
+`edit_and_resend` itself -- omitting it lets the backend's own reuse
+fallback do the work (with the full, re-validated File metadata the
+backend already has, rather than the client reconstructing a shape it
+only has a partial copy of). Also noted while reading `start_edit_message`:
+the attachment chip (`.kashef-chat-msg-attachments`) is a sibling of the
+text content div, not a child of it, so it was already staying visible
+in the DOM *while* the edit textarea is open -- the bug was purely in
+what happened on *confirming* the edit, not during editing itself.
+
+### Verification
+
+All 5 checklist items confirmed with a real, enabled OpenAI provider
+(`gpt-5-mini`) already configured on this site and a real uploaded PNG
+file (not a mock) via `kashef_chat.api.chat.send_message`/
+`edit_and_resend` called directly, matching this project's established
+in-process verification method:
+
+1. Baseline send with a real attachment -- persisted correctly with `at`.
+2. Edit text only (omitting `attachments`, matching the fixed frontend's
+   own behavior) and resend -- the edited message still carries the
+   attachment; a same-conversation follow-up ("did I attach an image
+   earlier?") got a plain "yes" -- confirming the exact "amnesia" failure
+   mode from the bug report is gone, not just the visual chip.
+3. A plain, never-attached message edited and resent -- no attachment
+   appeared.
+4. An explicit `attachments=[]` override on the edit -- correctly
+   stripped the attachment, confirming intentional removal still works
+   once a UI for it exists.
+5. A brand-new (non-edited) message with an attachment in a separate
+   session -- persisted correctly, confirming no regression to the
+   ordinary send path.
+
+`bench build --app kashef_chat` completed cleanly; all test Notes and the
+uploaded test File were deleted afterward and confirmed gone.

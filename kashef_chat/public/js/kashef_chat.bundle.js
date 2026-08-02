@@ -1043,7 +1043,7 @@
 		state.message_count = index;
 	}
 
-	function start_edit_message(index, originalText) {
+	function start_edit_message(index, originalText, attachments) {
 		if (state.sending) return;
 		const $msg = $thread.find('.kashef-chat-msg-user[data-msg-index="' + index + '"]');
 		if (!$msg.length) return;
@@ -1051,6 +1051,10 @@
 		const $content = $msg.find(".kashef-chat-msg-content").first();
 		$msg.find(".kashef-chat-msg-actions").hide();
 		$content.hide();
+		// .kashef-chat-msg-attachments is a sibling of $content, not hidden by
+		// the line above -- the attachment chip already stays visible while
+		// editing; the actual bug was only that confirming the edit used to
+		// re-render with attachments hardcoded to null (see confirm_edit_message).
 
 		const $textareaEl = $('<textarea class="kashef-chat-edit-textarea" rows="1"></textarea>')
 			.val(originalText)
@@ -1083,7 +1087,7 @@
 			const newText = ($textareaEl.val() || "").trim();
 			if (!newText) return;
 			$editWrap.remove();
-			confirm_edit_message(index, newText);
+			confirm_edit_message(index, newText, attachments);
 		});
 		$textareaEl.on("keydown", (e) => {
 			if (e.key === "Enter" && !e.shiftKey) {
@@ -1095,9 +1099,17 @@
 		});
 	}
 
-	function confirm_edit_message(index, newText) {
+	// `attachments` (the wire {n, u, p} shape rendered on the original
+	// bubble) is only used to re-render the message locally so the
+	// attachment chip doesn't disappear -- deliberately NOT sent as an
+	// `attachments` param to edit_and_resend below: leaving that out lets
+	// the backend default to reusing the original message's own stored
+	// attachments (re-validated there against the real File record, with
+	// full mime info this client-side copy doesn't carry), rather than
+	// this client reconstructing that shape itself.
+	function confirm_edit_message(index, newText, attachments) {
 		truncate_thread_from(index);
-		render_message("user", newText, null, state.message_count++);
+		render_message("user", newText, attachments || null, state.message_count++);
 		scroll_to_bottom();
 
 		perform_agent_call("kashef_chat.api.chat.edit_and_resend", {
@@ -3218,7 +3230,7 @@
 		}
 
 		if (role === "user" && typeof index === "number") {
-			$msg.append(build_user_actions(text || "", index));
+			$msg.append(build_user_actions(text || "", index, attachments));
 		} else if (role === "assistant" && typeof index === "number") {
 			$msg.append(build_assistant_actions(text || "", index));
 		}
@@ -3234,7 +3246,7 @@
 	// agent loop to run again; a plain edit_and_resend with the text
 	// unchanged already does exactly that, so it's reused as-is rather than
 	// duplicating the truncate/re-render/API-call logic.
-	function build_user_actions(originalText, index) {
+	function build_user_actions(originalText, index, attachments) {
 		const $row = $(
 			'<div class="kashef-chat-msg-actions">' +
 				'<button class="kashef-chat-action-btn kashef-chat-action-regen" title="' + __("Regenerate") + '">↺</button>' +
@@ -3245,11 +3257,11 @@
 		$row.find(".kashef-chat-action-regen").on("click", (e) => {
 			e.stopPropagation();
 			if (state.sending) return;
-			confirm_edit_message(index, originalText);
+			confirm_edit_message(index, originalText, attachments);
 		});
 		$row.find(".kashef-chat-edit-btn").on("click", (e) => {
 			e.stopPropagation();
-			start_edit_message(index, originalText);
+			start_edit_message(index, originalText, attachments);
 		});
 		$row.find(".kashef-chat-action-copy").on("click", () => copy_message_text(originalText));
 		return $row;
