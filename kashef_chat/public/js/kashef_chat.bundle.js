@@ -3656,7 +3656,27 @@
 		$table.append($("<thead></thead>").append($tr));
 
 		const $tbody = $("<tbody></tbody>");
-		dataRows.forEach((row) => {
+		dataRows.forEach((row, rowIndex) => {
+			if (row.length !== colCount) {
+				// A genuine header/row count mismatch (as opposed to a shifted-
+				// but-same-count row, which this can't detect -- that's a model
+				// formatting mistake, addressed in the system prompt instead).
+				// Flagged rather than silently zipped: padding/truncating below
+				// still renders something usable, but a mismatch here means the
+				// model's own markdown was malformed and is worth knowing about.
+				console.error(
+					"[kashef_chat] table row/header count mismatch -- row " +
+						rowIndex +
+						" has " +
+						row.length +
+						" cell(s), header has " +
+						colCount +
+						". Row:",
+					row,
+					"Headers:",
+					headers
+				);
+			}
 			const $row = $("<tr></tr>");
 			for (let i = 0; i < colCount; i++) {
 				$row.append($("<td>").text(row[i] || "").toggleClass("kashef-chat-col-numeric", isNumericCol[i]));

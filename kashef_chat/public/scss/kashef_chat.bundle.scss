@@ -1689,6 +1689,11 @@
 
 .kashef-chat-table {
 	border-collapse: collapse;
+	// Explicit even though it's the browser default -- a table's own
+	// column-width algorithm, not a fixed split, is what lets a header
+	// widen its column to its natural text width instead of being forced
+	// into whatever narrow share a fixed layout would hand it.
+	table-layout: auto;
 	font-size: 12px;
 	width: 100%;
 
@@ -1701,6 +1706,29 @@
 	th {
 		background: var(--control-bg);
 		font-weight: 600;
+		// .kashef-chat-msg (the message bubble, an ancestor of this table)
+		// sets white-space: pre-wrap + word-break: break-word for normal
+		// chat text -- inherited properties, so every cell here gets them
+		// too unless overridden. For table-layout: auto's column-width
+		// algorithm, an inherited word-break: break-word tells the browser
+		// a column's minimum content width can be as narrow as a single
+		// character, since the header text is allowed to break anywhere --
+		// that's exactly what forced every header letter onto its own line
+		// (most visible with a long, unspaced Arabic word, but not
+		// specific to Arabic). Headers must never wrap at all.
+		white-space: nowrap;
+		word-break: normal;
+		overflow-wrap: normal;
+	}
+
+	td {
+		// Data values may legitimately be long -- still allowed to wrap,
+		// but only at a real word boundary. Explicitly NOT word-break:
+		// break-all/anywhere, which would reintroduce the same
+		// per-character stacking this fix is removing, just for a long
+		// cell value instead of a header.
+		word-break: normal;
+		overflow-wrap: break-word;
 	}
 
 	.kashef-chat-col-numeric {

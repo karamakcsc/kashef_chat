@@ -3231,3 +3231,197 @@ in-process verification method:
 
 `bench build --app kashef_chat` completed cleanly; all test Notes and the
 uploaded test File were deleted afterward and confirmed gone.
+
+## Bug fix: table card headers rendered as vertically-stacked characters (RTL/Arabic)
+
+Reported live on `poc.kcsc.com.jo`: asking for a sales report as a table
+with Arabic column headers rendered every header's letters stacked one
+per line -- unreadable -- while the data rows below were fine.
+
+### Root cause -- not the obvious suspects
+
+`.kashef-chat-table` (`kashef_chat.bundle.scss`) never had
+`table-layout: fixed` or `word-break: break-all`, the usual causes of
+this exact symptom -- confirmed by reading the actual rule, not assumed.
+The real cause: `.kashef-chat-msg` (the message bubble, an ancestor of
+every table card) sets `word-break: break-word` for normal chat text.
+`word-break` is an *inherited* CSS property, so every table cell inside
+the bubble inherited it too, with no rule anywhere overriding it back for
+`th`/`td` specifically.
+
+For a table using `table-layout: auto` (the default -- never explicitly
+set here either way), the browser computes each column's minimum content
+width before assigning final widths. An inherited `word-break:
+break-word` tells that calculation the header text is allowed to break
+at any point, so the minimum content width it uses can be as narrow as a
+single character. With several columns competing for the ~380px chat
+panel, that's exactly the width that got used -- most visible with a
+long, unspaced Arabic word (e.g. `الكمية المباعة`) where there's no
+natural word-break opportunity to fall back to, but not actually specific
+to Arabic; it's specific to any header narrow columns force to their
+minimum.
+
+### Fix
+
+Added directly to `.kashef-chat-table` in `kashef_chat.bundle.scss`:
+- `table-layout: auto` on the table itself, explicit now rather than
+  relying on it being the unstated default.
+- On `th`: `white-space: nowrap; word-break: normal; overflow-wrap:
+  normal;` -- an element's own declared value for an inherited property
+  always wins over an ancestor's inherited value, regardless of selector
+  specificity, so this unconditionally overrides `.kashef-chat-msg`'s
+  `word-break: break-word` for headers specifically. Headers now never
+  wrap at all, matching how a table header normally behaves.
+- On `td`: `word-break: normal; overflow-wrap: break-word;` -- data
+  values can still wrap for a genuinely long cell, but only at a real
+  word boundary, not per character. Deliberately not `break-all`/
+  `anywhere`, which would just reintroduce the identical bug for a long
+  data value instead of a header.
+- `.kashef-chat-table-wrap { overflow-x: auto }` already existed and
+  needed no change -- a table wider than the panel already scrolls
+  rather than forcing columns to shrink.
+
+Confirmed via the actual compiled CSS output (not just the source) that
+`.kashef-chat-table th`'s override rule is present with the exact
+properties above, and that no later rule in the file re-targets
+`.kashef-chat-table th`/`td` and could silently undo it.
+
+### Verification -- and an honest limitation
+
+This bench has no Chromium/browser runtime installed (confirmed missing
+shared libraries: `libatk-1.0.so.0`, `libcairo.so.2`, `libpango-1.0.so.0`,
+etc., even for a cached Playwright build) and no sudo access to install
+them -- the same pre-existing constraint `api/export.py`'s own docstring
+already documented for why PDF export can't use a headless-browser
+rendering path either. A literal screenshot of the live Desk chat panel
+could not be captured from this tool environment.
+
+What was done instead, to verify as rigorously as possible without one:
+1. Confirmed the exact compiled CSS cascade directly (above) -- this is a
+   deterministic, mechanical CSS fact, not a guess.
+2. Built a self-contained reproduction using the **real compiled CSS**
+   (copy-pasted verbatim from the actual build output, not retyped from
+   source) and the **real DOM structure** `render_table()` in
+   `kashef_chat.bundle.js` actually produces (`<table class="kashef-chat-
+   table"><thead><tr><th>...`), with real Arabic header text matching the
+   bug report's own scenario (`الترتيب`/`الصنف`/`الكمية المباعة`/`القيمة
+   (JOD)`) plus the short-vs-long header case, the too-many-columns case,
+   and an English-only case -- covering all 5 checklist items structurally.
+3. Published that reproduction as a shareable page (before/after, side by
+   side) so a real visual check is one click away without needing to
+   reproduce the full login + conversation flow.
+
+This is not a substitute for the explicit "confirm visually on the live
+site" instruction -- flagging that plainly rather than claiming a
+screenshot that wasn't taken. The mechanism is unambiguous and the
+reproduction uses real, unmodified build artifacts, but the final visual
+sign-off on the actual live chat panel is left for the user, who has real
+browser access this environment doesn't.
+
+## Bug fix: table data shifted one column from its header -- the hypothesis didn't survive investigation
+
+Reported live on `poc.kcsc.com.jo`: asking for a 2026 material-sales table
+came back with every value shifted one column right of its header --
+a currency code under "Company", a company name under "Invoiced Amount",
+the actual amount under "Delivered", and "Currency" left blank. The
+request's own hypothesis was a code-level bug: a headers array and a
+row-values array built with different lengths or field order, somewhere
+in kashef_chat's report/table-building path or the export helper shared
+with PDF/Excel.
+
+### Investigation found no such array-building code exists for this path
+
+Traced the full pipeline end to end, in both `kashef_chat` and
+`frappe_assistant_core` (the separate app providing the `generate_report`/
+`report_requirements`/`report_list`/`analyze_business_data` tools the
+assistant calls):
+
+- `kashef_chat.bundle.js`'s `render_table()` (the client-side renderer for
+  a `| a | b |` markdown table in a chat reply) is **pure text parsing**
+  -- it splits on `|` and maps `dataRows[r][i]` to `headers[i]` purely by
+  array position, with zero knowledge of field names. It can only render
+  faithfully whatever the raw markdown text already says; it has no way
+  to detect or correct a shift in the text it's given.
+- `kashef_chat/api/export.py`'s `export_table_pdf`/`export_table_excel`/
+  `send_table_email` (the functions hardened in the first security pass)
+  all take `headers`/`rows` as **already-built parameters** from the
+  frontend -- they don't construct them, so they can't be the source of a
+  mismatch either.
+- `kashef_chat/api/agent.py`'s tool-calling loop (`_execute_and_truncate`
+  -> `_to_text`) just `json.dumps()`s whatever a FAC tool returned,
+  unmodified, into the LLM's context.
+- `frappe_assistant_core`'s `report_tools.py` (`ReportTools.execute_report`,
+  the function behind `generate_report`) builds its response's `"columns"`
+  and `"data"` keys from the *same* single result dict Frappe core's own
+  `frappe.desk.query_report.run()` returns -- both stay correctly
+  correlated (row dicts keep their own field keys; positional rows keep
+  Frappe core's own column order). No code path there appends a value to
+  `data` without a matching `columns` entry, or reorders one independently
+  of the other.
+- `default_system_prompt.py`'s entire "Tables" section, before this fix,
+  was four lines of bare syntax (`| Col 1 | Col 2 | Col 3 |` etc.) with
+  **no instruction at all** about mapping a tool's columns/data to header
+  cells in matching order.
+
+**Conclusion**: there is no shared headers/rows array-building function
+to unify in either app -- the LLM itself writes the entire markdown table
+(headers, separator, data rows) directly from a tool's raw JSON, and nothing
+told it explicitly how to keep each cell aligned with its header while
+doing so. The one-column shift was the model's own formatting mistake on
+that specific reply, not a code defect. Reported this plainly rather than
+force-fitting a code "single shared field list" refactor the investigation
+didn't support -- there's no headers-list/rows-list divergence anywhere in
+this codebase for this presentation path to unify in the first place.
+
+### Fix -- at the layer where the actual gap was
+
+**Root-cause fix** (`default_system_prompt.py`'s "Tables" section):
+added an explicit "COLUMN ALIGNMENT" rule spelling out the exact
+process the model must follow -- decide the header order first, then for
+every row pull each cell from the matching field in that same order,
+never by relative position or "what looks right next to the previous
+cell," and never omit a cell for a blank value (which would shift
+everything after it). Includes a worked correct-vs-wrong example using
+the same field names from the bug report (Company/Currency/Invoiced
+Amount/Delivered) so the failure mode is named concretely, not just
+described abstractly.
+
+**Defensive check** (`render_table()` in `kashef_chat.bundle.js`,
+requested regardless of root cause): logs `console.error` with the row
+index, actual vs. expected cell count, and both the row and header
+arrays whenever a data row's cell count doesn't match the header count.
+Worth being precise about what this does and doesn't catch: the reported
+bug was a same-count shift (4 headers, 4 cells per row, just
+semantically shifted) -- a length check alone would **not** have flagged
+that specific case, only a genuine count mismatch (a row with more or
+fewer cells than headers). Added anyway, exactly as asked, as real
+defense-in-depth against a different, more mechanical failure mode
+(a row genuinely missing a cell), on top of the prompt-level fix that
+targets the actual reported failure. The existing graceful degrade
+(pad missing cells with `""`, ignore extra ones) is unchanged -- this
+only adds visibility, not new rendering behavior, so there's no risk to
+already-correct tables.
+
+### Verification
+
+Re-ran the *exact* reported scenario (a 2026 material-sales table with
+company/currency/invoiced-amount/delivered, in Arabic) against this
+site's real data via `kashef_chat.api.chat.send_message` -- the reply came
+back with every value under its correct header, including a
+`5,400.00` value (the exact figure named in the bug report) now
+correctly under "المبلغ المفوتر" (Invoiced Amount) rather than
+"المسلمة" (Delivered). Also tested a 2-column table and a 7-column table
+against real Item/Sales Invoice data -- both correctly aligned,
+confirming the fix isn't specific to a 4-column shape. Confirmed
+`export_table_pdf`'s PDF builder still runs correctly (valid `%PDF`
+header) against a realistic headers/rows pair matching the corrected
+mapping -- unaffected, since `export.py` itself was never touched by this
+fix.
+
+One honest caveat, worth stating plainly rather than glossing over:
+unlike the CSS fix in the previous round, this is a **prompt instruction
+to a non-deterministic model**, not a deterministic code fix -- a
+real, positive test run is strong evidence it helps, not a mathematical
+guarantee the model can never misalign a table again. Flagging this
+distinction explicitly rather than claiming the same certainty a pure
+code fix would warrant.

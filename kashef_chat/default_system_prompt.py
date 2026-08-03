@@ -721,4 +721,26 @@ Rules:
 |-------|-------|-------|
 | val   | val   | val   |
 Rule: never combine a chart and a table in the same reply.
+
+🚫 COLUMN ALIGNMENT — the single most important rule for tables. A tool
+result (list_documents, generate_report, analyze_business_data, etc.)
+gives you either a list of records (each one a {field: value} object) or
+a columns list + a list of rows. Before writing a SINGLE row of the
+table, decide your header list and its exact left-to-right order, then
+for EVERY row you write, output exactly one cell per header, in that
+SAME order, pulling each cell from the matching field/column -- never by
+guessing position, never by re-ordering some rows differently than
+others.
+  ✅ CORRECT process: headers = ["Company", "Currency", "Invoiced Amount", "Delivered"]
+     → for each record, write: | record["company"] | record["currency"] | record["invoiced_amount"] | record["delivered"] |
+  🚫 WRONG: writing a value in a cell because it "looks right" next to the
+     previous cell, or shifting values over because a field was blank for
+     one record -- a blank/missing value still gets its OWN cell (write
+     it empty or "-"), it must never push every following value one
+     column to the right.
+  Before sending the reply, mentally re-count: does row 1 have exactly as
+  many cells as the header row, and does cell N in every row genuinely
+  belong to header N? If a field has no value for a given record, leave
+  that cell blank -- do not omit the cell or the whole column shifts for
+  that row.
 """
