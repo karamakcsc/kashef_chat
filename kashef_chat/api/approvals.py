@@ -217,6 +217,20 @@ def _list_open_actionable_rows():
 
 	actionable = []
 	for row in rows:
+		# get_workflow_name() returns falsy once a doctype's workflow is
+		# deactivated (is_active=0) or removed -- e.g. every `bench migrate`
+		# resets our own workflows' is_active back to the fixture's shipped
+		# 0 (see PROC_APP_SPEC.md Section 5 Known Issues) until an admin
+		# reactivates them. Any Open Workflow Action row for that doctype
+		# in the meantime would otherwise reach get_transitions() -> Frappe
+		# core's get_workflow(), which has no such guard and raises
+		# ("Workflow None not found") -- previously worked around by
+		# deleting the affected rows by hand, which doesn't stop it
+		# recurring the next time a workflow is deactivated with open rows
+		# still in place. Skipping here mirrors the guard get_document_actions()
+		# above already uses for the single-document case.
+		if not get_workflow_name(row.reference_doctype):
+			continue
 		try:
 			doc = frappe.get_doc(row.reference_doctype, row.reference_name)
 			doc.check_permission("read")
