@@ -30,6 +30,13 @@
 		transform: scale(0.8);
 		pointer-events: none;
 	}
+
+	// Mirroring for an RTL Desk (launcher opposite Frappe's own, also
+	// mirrored, sidebar) is handled by the rtlcss-flipped stylesheet Desk
+	// serves automatically on an RTL site (see bundled_asset() in
+	// frappe/utils/jinja_globals.py) -- the same mechanism the rest of Desk
+	// relies on -- not by an extra class here, which would just get
+	// mirrored right back and cancel out the auto-flip.
 }
 
 // Subtle "radar ping" -- a plain ring expanding and fading behind the
@@ -246,9 +253,13 @@
 .kashef-chat-panel {
 	position: fixed;
 	top: 0;
-	right: -380px;
+	right: 0;
+	// Actual width is set inline by kashef_chat.bundle.js (manual resize,
+	// persisted last width, or the maximized/available-Desk-width value) --
+	// this is just the pre-JS/first-paint fallback, kept off-screen by the
+	// transform below regardless.
 	width: 380px;
-	max-width: 92vw;
+	min-width: 340px;
 	height: 100vh;
 	background: var(--modal-bg);
 	border-left: 1px solid var(--border-color);
@@ -256,12 +267,72 @@
 	z-index: 1049;
 	display: flex;
 	flex-direction: column;
-	transition: right 0.2s ease;
 	color: var(--text-color);
+	// A relative slide (not an absolute px offset) so it stays fully
+	// off-screen no matter what width JS has set -- an old fixed "right:
+	// -380px" would under- or over-shoot the moment the width became dynamic.
+	transform: translateX(100%);
+	transition: transform 0.2s ease;
 
 	&.kashef-chat-open {
-		right: 0;
+		transform: translateX(0);
 	}
+
+	// Width changes live during a manual drag (see .kashef-chat-resize-handle
+	// below) -- suppressing transitions while dragging is what keeps that
+	// smooth instead of visibly lagging behind the pointer.
+	&.kashef-chat-resizing {
+		transition: none;
+	}
+
+	// Mirroring for an RTL Desk (panel anchored to the left, opposite
+	// Frappe's own, also-mirrored, sidebar) is handled by the rtlcss-flipped
+	// stylesheet Desk serves automatically on an RTL site -- see the note by
+	// .kashef-chat-launcher above. left/right, border-left/right and
+	// transform: translateX all get mirrored together, so this single
+	// (LTR-authored) rule is enough for both directions.
+}
+
+// Drag handle on the panel's *inner* edge (the one facing the main Desk
+// content, not the outer screen edge) -- an 8px hit area for an easy grab
+// target, with a thin visible line centered in it as a hover/drag hint.
+// touch-action: none keeps the browser from turning a touch/pen drag here
+// into a page-pan/scroll gesture instead of a resize (see the Pointer Events
+// handler in kashef_chat.bundle.js).
+.kashef-chat-resize-handle {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: -4px;
+	width: 8px;
+	cursor: col-resize;
+	touch-action: none;
+	z-index: 1;
+
+	&::after {
+		content: "";
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 50%;
+		width: 2px;
+		transform: translateX(-50%);
+		background: transparent;
+		transition: background 0.15s ease;
+	}
+
+	&:hover::after {
+		background: var(--blue-500, #0289f7);
+	}
+}
+
+.kashef-chat-panel.kashef-chat-resizing .kashef-chat-resize-handle::after {
+	background: var(--blue-500, #0289f7);
+}
+
+// Hidden while maximized -- there's no manual width to drag at that point.
+.kashef-chat-panel.kashef-chat-maximized .kashef-chat-resize-handle {
+	display: none;
 }
 
 .kashef-chat-icon-btn {

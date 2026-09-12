@@ -3425,3 +3425,124 @@ real, positive test run is strong evidence it helps, not a mathematical
 guarantee the model can never misalign a table again. Flagging this
 distinction explicitly rather than claiming the same certainty a pure
 code fix would warrant.
+
+## Panel window controls: resize, maximize/restore, minimize
+
+Pure UI/presentation addition, scoped deliberately to
+`kashef_chat.bundle.js` (the panel/launcher builder) and
+`kashef_chat.bundle.scss` only -- no doctype, API, wire-format, or FAC
+change. Three controls were added to the floating panel, matching
+previously-approved interactive mockups:
+
+- **Resize**: an 8px drag handle on the panel's *inner* edge (the one
+  facing the main Desk content, not the outer screen edge), driven by
+  Pointer Events (`pointerdown`/`pointermove`/`pointerup`, with
+  `setPointerCapture` taken on the handle itself so drag tracking survives
+  the pointer leaving the 8px hit area -- no document-level listeners or
+  teardown needed). Width is applied directly as an inline style with no
+  CSS transition on `width` at any point, so there's no lag behind the
+  pointer. Clamped to `[340px, available Desk width - live sidebar width -
+  24px margin]`, where "available Desk width" reads Frappe's own
+  `.body-sidebar` element's *live* rendered width (0 if collapsed/hidden)
+  rather than a number baked in at build time.
+- **Maximize/restore**: a new header icon button
+  (`maximize` <-> `shrink` glyph swap, same `frappe.utils.icon()`/`<use
+  href>` pattern `sidebar.js`'s own chevron-swap already uses) sets the
+  panel to the same "available Desk width" value, kept in sync via a
+  `window` `resize` listener and Frappe's own `sidebar-expand` document
+  event (fired by `sidebar.js`'s `expand_sidebar()` on collapse/expand) --
+  but only while actually maximized; a manually-sized panel is left alone
+  on either event, since resizing it was a deliberate user choice. Restore
+  reapplies the exact prior manual width: maximizing never mutates
+  `state.panel_width` (only the panel's on-screen CSS width), so there's
+  nothing to remember/restore separately.
+- **Minimize**: a new header icon button that calls the *existing*
+  `close_panel()` directly -- not a lookalike collapsed state. That
+  function already does exactly what the spec asked for ("collapse into
+  the exact same floating launcher button/badge the app already shows
+  when closed"), so minimize is one line: restore the manual width first
+  if currently maximized (so the *next* launcher click doesn't reopen at a
+  stale maximized size), then `close_panel()`. The launcher's existing
+  unread-badge wiring (`refresh_launcher_badge`, etc.) is untouched and
+  automatically still correct, since it was never a separate component.
+
+Persistence is intentionally client-side only: the manual width lives in
+`localStorage` (`kashef_chat_panel_width`), read once at panel build time
+and written back on `pointerup` after a drag. No backend field/doctype was
+added for this, per explicit scope instruction -- a chosen width is a
+per-browser UI preference, not data any other client or user needs to see.
+
+### RTL: leaning on Frappe's own rtlcss pipeline instead of fighting it
+
+First pass added a `frappe.utils.is_rtl()`-driven `kashef-chat-rtl` CSS
+class (toggled once at build time) with manual mirrored rules for the
+launcher, toast stack, tooltip, panel anchor edge, and resize handle edge
+-- the obvious way to "make RTL work" by hand. Running `bench build
+--app kashef_chat` to sanity-check the change surfaced something more
+fundamental: Frappe already **auto-generates a fully mirrored RTL
+stylesheet for every app bundle** via the `rtlcss` esbuild plugin
+(`apps/frappe/esbuild/esbuild.js`, `build_style_files({ rtl_style: true
+})`), written to `dist/css-rtl/` alongside the normal `dist/css/` build
+and tracked in a separate `assets-rtl.json` manifest. At render time,
+`bundled_asset()` (`frappe/utils/jinja_globals.py`) swaps in the
+`rtl_`-prefixed bundle whenever `frappe.local.lang` is Arabic/Hebrew/
+Farsi/Pashto (`is_rtl()`, same four-language list `frappe.utils.is_rtl()`
+uses client-side) -- the exact mechanism the rest of Desk's own CSS relies
+on to mirror, completely independent of any per-app JS logic.
+
+Confirmed directly by diffing the two generated bundles: a plain
+`right: 24px` in the LTR-authored SCSS came back as `left: 24px` in
+`dist/css-rtl/*.css`, `border-left: 1px solid ...` became
+`border-right: ...`, and -- notably -- `transform: translateX(100%)`
+itself came back as `transform: translate(-100%)`, so even the panel's
+own slide-in/out direction mirrors automatically with zero JS involvement.
+
+**This made the manually-added `.kashef-chat-rtl` class actively harmful,
+not just redundant.** Since `frappe.js`'s own class-toggle logic added
+that class precisely when the site *was* RTL, and rtlcss mirrors literally
+every `left`/`right`/`border-left`/`border-right`/`transform: translateX`
+declaration in the stylesheet -- including inside the very selectors
+written to fix RTL -- the override rules got flipped a second time and
+canceled out the correct automatic mirror, putting the panel back on its
+original (LTR) side while the class name claimed otherwise. Removed all of
+it: no `kashef-chat-rtl` class, no rtl-specific SCSS block, for the
+launcher, toast stack, tooltip, panel, or resize handle. The single
+LTR-authored rule set is now the only one that exists, and Desk's existing
+build+serve pipeline mirrors it correctly on an RTL site the same way it
+mirrors everything else -- confirmed again by rebuilding and re-diffing
+`dist/css-rtl/` after the fix (base selectors flip correctly; no
+`kashef-chat-rtl` selector exists anywhere in the output to double-flip).
+
+`frappe.utils.is_rtl()` is still read once client-side into `state.rtl`,
+but for exactly one remaining reason: the **sign of the resize
+pointer-drag math**. rtlcss mirrors CSS declarations, not JavaScript --
+whether dragging the handle to a larger `clientX` should *grow* or
+*shrink* the panel depends on which screen edge the (CSS-mirrored) panel
+is actually anchored to, and that arithmetic has no CSS equivalent to
+lean on.
+
+### Verification, and an honest gap
+
+Verified structurally, not visually:
+
+- `node --check` on the JS, and compiling the SCSS standalone via the
+  `sass` binary already vendored under `apps/frappe/node_modules/.bin/`
+  -- both clean.
+- Ran the real `bench build --app kashef_chat` pipeline (not just a
+  standalone sass compile) and diffed `dist/css/` against `dist/css-rtl/`
+  for `.kashef-chat-launcher`, `.kashef-chat-panel`, and
+  `.kashef-chat-resize-handle` specifically, confirming each one's
+  anchor edge, border side, and `transform` value actually mirror as
+  described above, with no leftover manual-rtl selector to conflict.
+  Confirmed `git status` only touched the two intended files.
+- **Not done**: live in-browser verification (actually dragging the
+  handle, clicking maximize/restore/minimize, loading an Arabic-language
+  Desk session and eyeballing the mirrored layout). Attempted it via a
+  scratch Playwright script authenticated with a temporary Administrator
+  API key/secret (reverted after, `git status`/DB confirmed clean) --
+  blocked by headless Chromium failing to launch in this sandbox
+  (`libatk-1.0.so.0` missing, no passwordless `sudo` available to install
+  it). Flagging this plainly rather than claiming a visual pass that
+  didn't happen: the resize/maximize/minimize interaction and the RTL
+  mirroring both warrant an actual manual click-through (and an Arabic
+  Desk session for the latter) before considering this done.

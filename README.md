@@ -7,8 +7,14 @@ are stored as standard ERPNext `Note` records (see `INTEGRATION_NOTES.md`
 for the exact wire format), so a conversation started on one client is
 visible and continuable from the other.
 
-Features: native Desk-styled chat panel, a welcome state with the same
-greeting/intro wording as the mobile app plus clickable per-module starter
+Features: native Desk-styled chat panel with window controls (drag-resize
+via a handle on the panel's inner edge, maximize/restore to the available
+Desk width, and minimize that collapses the panel into the exact same
+floating launcher button/badge shown when the widget is closed — all
+direction-aware, so the panel/handle/launcher mirror to the opposite
+screen edge on an RTL Desk the same way the rest of Desk does), a welcome
+state with the same greeting/intro wording as the mobile app plus
+clickable per-module starter
 chips (Desk line icons, no emoji) that prefill the composer, searchable
 conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,

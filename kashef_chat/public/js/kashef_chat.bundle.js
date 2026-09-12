@@ -27,6 +27,16 @@
 	// chart colors stay consistent.
 	const CHART_PALETTE = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4"];
 
+	// Window controls (resize/maximize/minimize) -- purely client-side UI
+	// state, persisted only in localStorage (never sent to the server).
+	const MIN_PANEL_WIDTH = 340;
+	const DEFAULT_PANEL_WIDTH = 380;
+	// Gap kept between the panel's maximized/max-drag edge and the opposite
+	// side of the available Desk area (screen edge on one side, Frappe's own
+	// sidebar on the other), so the panel never visually touches either.
+	const DESK_EDGE_MARGIN = 24;
+	const PANEL_WIDTH_STORAGE_KEY = "kashef_chat_panel_width";
+
 	// Ported verbatim from the kashef mobile app's _buildWelcomeMessage() /
 	// app_localizations.dart (greetingMorning/Afternoon/Evening, assistantIntro,
 	// assistantHelpQuestion) so both clients greet the user identically. The
@@ -123,6 +133,18 @@
 		sessions: [],
 		current_session: null,
 		sending: false,
+		// Window controls -- rtl is read once at build time from Frappe's own
+		// is_rtl() signal and drives ONLY the sign of the resize drag math
+		// (see init_resize_handle); which screen edge the panel/launcher/
+		// handle themselves sit on is handled entirely by the rtlcss-mirrored
+		// stylesheet Desk already serves on an RTL site, same as everywhere
+		// else in Desk -- no rtl-specific CSS class needed here. panel_width
+		// is the user's current manual width (restored from localStorage,
+		// kept up to date while dragging and NOT overwritten while maximized
+		// -- see set_panel_width/toggle_maximize) so maximize->restore and
+		// minimize->launcher->reopen both come back to this exact value.
+		rtl: false,
+		panel_width: DEFAULT_PANEL_WIDTH,
 		pending_attachments: [],
 		has_messages: false,
 		view: "chat",
@@ -252,6 +274,9 @@
 	}
 
 	function build_widget() {
+		state.rtl = frappe.utils.is_rtl();
+		state.panel_width = load_stored_panel_width();
+
 		$launcher = $(
 			'<div class="kashef-chat-launcher">' +
 				'<span class="kashef-chat-launcher-ring" aria-hidden="true"></span>' +
@@ -296,7 +321,158 @@
 		$panel = build_panel().appendTo("body");
 		init_collaborate();
 
+		// NOTE: the panel/launcher/handle's screen-edge placement is NOT
+		// toggled here -- app_include_css already serves an rtlcss-mirrored
+		// stylesheet on an RTL site (see bundled_asset() in
+		// frappe/utils/jinja_globals.py, the same mechanism the rest of Desk
+		// relies on to mirror), which auto-flips every left/right (and
+		// transform: translateX) rule in kashef_chat.bundle.scss with no JS
+		// help. state.rtl below exists ONLY for the resize pointer-drag math,
+		// which is plain screen-coordinate arithmetic that CSS mirroring
+		// cannot reach.
+		set_panel_width(state.panel_width);
+		init_resize_handle($panel);
+
+		// Keeps a maximized panel filling the available Desk area if the
+		// window itself is resized, or if Frappe's own sidebar is
+		// collapsed/expanded out from under it (sidebar.js triggers this
+		// event on the document -- see expand_sidebar() there) -- a manually
+		// resized (non-maximized) panel is left alone, matching the "picked
+		// this width on purpose" intent behind a manual resize.
+		$(window).on("resize", () => {
+			if ($panel.hasClass("kashef-chat-maximized")) apply_maximized_width();
+		});
+		$(document).on("sidebar-expand", () => {
+			if ($panel.hasClass("kashef-chat-maximized")) apply_maximized_width();
+		});
+
 		$button.on("click", () => open_panel());
+	}
+
+	// ------------------------------------------------------------ window controls
+
+	function load_stored_panel_width() {
+		let raw = null;
+		try {
+			raw = Number(localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
+		} catch (e) {
+			// localStorage may be unavailable (private mode / blocked site data) --
+			// fall back to the default, resizing still works for this session.
+		}
+		return raw && raw >= MIN_PANEL_WIDTH ? raw : DEFAULT_PANEL_WIDTH;
+	}
+
+	function save_panel_width(width) {
+		try {
+			localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(width));
+		} catch (e) {
+			// See load_stored_panel_width -- persistence is best-effort only.
+		}
+	}
+
+	// Frappe's own resizable sidebar (see apps/frappe/frappe/public/js/frappe/
+	// ui/sidebar/sidebar.js) -- its live width (0 if collapsed/hidden) is what
+	// keeps the panel's max width honest as "available Desk width minus
+	// sidebar minus a margin" rather than a number baked in at build time.
+	function get_desk_sidebar_width() {
+		const $sidebar = $(".body-sidebar");
+		return $sidebar.length && $sidebar.is(":visible") ? $sidebar.outerWidth() : 0;
+	}
+
+	function get_max_panel_width() {
+		return Math.max(MIN_PANEL_WIDTH, window.innerWidth - get_desk_sidebar_width() - DESK_EDGE_MARGIN);
+	}
+
+	function clamp_panel_width(width) {
+		return Math.min(Math.max(width, MIN_PANEL_WIDTH), get_max_panel_width());
+	}
+
+	// The single place that actually changes the panel's on-screen width
+	// outside of maximize -- always clamped, always keeps state.panel_width
+	// (the "last manual width" restore/reopen come back to) in sync.
+	function set_panel_width(width) {
+		state.panel_width = clamp_panel_width(width);
+		if (!$panel.hasClass("kashef-chat-maximized")) {
+			$panel.css("width", state.panel_width + "px");
+		}
+	}
+
+	function apply_maximized_width() {
+		$panel.css("width", get_max_panel_width() + "px");
+	}
+
+	function set_maximize_icon(maximized) {
+		$panel.find(".btn-window-maximize use").attr("href", maximized ? "#icon-shrink" : "#icon-maximize");
+		$panel.find(".btn-window-maximize").attr("title", maximized ? __("Restore") : __("Maximize"));
+	}
+
+	function toggle_maximize() {
+		if ($panel.hasClass("kashef-chat-maximized")) {
+			$panel.removeClass("kashef-chat-maximized");
+			set_panel_width(state.panel_width);
+			set_maximize_icon(false);
+		} else {
+			$panel.addClass("kashef-chat-maximized");
+			apply_maximized_width();
+			set_maximize_icon(true);
+		}
+	}
+
+	// Minimizing must land in the exact same floating-launcher state as
+	// closing the panel entirely (see close_panel) -- reusing it, rather than
+	// a lookalike, is what guarantees the badge/unread wiring stays identical.
+	// Restoring the manual width first (if currently maximized) is what makes
+	// "click the launcher afterwards" come back at the last manual width
+	// instead of a stale maximized size.
+	function minimize_panel() {
+		if ($panel.hasClass("kashef-chat-maximized")) toggle_maximize();
+		close_panel();
+	}
+
+	// Pointer Events (not mouse-only) so dragging also works with touch/pen.
+	// Pointer capture is taken on the handle itself, so move/up keep firing
+	// on it even once the pointer strays outside the 8px hit area mid-drag --
+	// no document-level listeners (and their teardown) needed.
+	function init_resize_handle($p) {
+		const $handle = $p.find(".kashef-chat-resize-handle");
+		let dragging = false;
+		let start_x = 0;
+		let start_width = 0;
+
+		$handle.on("pointerdown", (e) => {
+			if ($p.hasClass("kashef-chat-maximized")) return;
+			dragging = true;
+			start_x = e.clientX;
+			start_width = state.panel_width;
+			$p.addClass("kashef-chat-resizing");
+			e.currentTarget.setPointerCapture(e.pointerId);
+			e.preventDefault();
+		});
+
+		$handle.on("pointermove", (e) => {
+			if (!dragging) return;
+			// RTL panel is anchored to the left edge with the handle on its
+			// right side, so dragging right (increasing clientX) grows it --
+			// the mirror image of the LTR case, where the panel is anchored
+			// right and the handle (on its left side) grows the panel when
+			// dragged left (decreasing clientX).
+			const delta = state.rtl ? e.clientX - start_x : start_x - e.clientX;
+			set_panel_width(start_width + delta);
+		});
+
+		const end_drag = (e) => {
+			if (!dragging) return;
+			dragging = false;
+			$p.removeClass("kashef-chat-resizing");
+			save_panel_width(state.panel_width);
+			try {
+				e.currentTarget.releasePointerCapture(e.pointerId);
+			} catch (err) {
+				// Capture may already be gone (e.g. pointercancel) -- fine to ignore.
+			}
+		};
+		$handle.on("pointerup", end_drag);
+		$handle.on("pointercancel", end_drag);
 	}
 
 	// Small transient banner near the floating launcher -- the one thing
@@ -359,6 +535,7 @@
 	function build_panel() {
 		const $p = $(
 			'<div class="kashef-chat-panel">' +
+				'<div class="kashef-chat-resize-handle" title="' + __("Resize") + '"></div>' +
 				'<div class="kashef-chat-header kashef-chat-header-chat">' +
 					'<div class="kashef-chat-avatar">K</div>' +
 					'<div class="kashef-chat-header-text">' +
@@ -385,6 +562,12 @@
 							frappe.utils.icon("list-checks", "sm", "", "", "current-color", true) +
 						"</span>" +
 						'<span class="kashef-chat-collab-badge" style="display:none;"></span>' +
+					"</button>" +
+					'<button class="kashef-chat-icon-btn btn-window-minimize" title="' + __("Minimize") + '">' +
+						frappe.utils.icon("minus", "sm", "", "", "current-color", true) +
+					"</button>" +
+					'<button class="kashef-chat-icon-btn btn-window-maximize" title="' + __("Maximize") + '">' +
+						frappe.utils.icon("maximize", "sm", "", "", "current-color", true) +
 					"</button>" +
 					'<button class="kashef-chat-icon-btn btn-close-chat" title="' + __("Close") + '">✕</button>' +
 				"</div>" +
@@ -466,6 +649,8 @@
 
 	function bind_panel_events($p) {
 		$p.find(".btn-close-chat").on("click", close_panel);
+		$p.find(".btn-window-minimize").on("click", minimize_panel);
+		$p.find(".btn-window-maximize").on("click", toggle_maximize);
 		$p.find(".btn-new-chat").on("click", () => { start_new_chat(); show_view("chat"); });
 		$p.find(".btn-history-new-chat").on("click", () => { start_new_chat(); show_view("chat"); });
 		$p.find(".btn-history").on("click", open_history_view);
