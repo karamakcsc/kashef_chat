@@ -390,11 +390,20 @@
 	font-weight: 600;
 	font-size: 14px;
 	color: var(--text-color);
+	// Truncate rather than wrap at any panel width the user drags down to --
+	// .kashef-chat-header-text's own min-width: 0 (above) is what lets this
+	// shrink below its content's natural width in the first place.
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .kashef-chat-subtitle {
 	font-size: 11px;
 	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .kashef-chat-thread {
@@ -1805,6 +1814,14 @@
 	.kashef-chat-col-numeric {
 		text-align: right;
 		font-family: monospace;
+		// A numeric cell inside an RTL message bubble (dir="rtl", see
+		// render_message()) otherwise inherits direction: rtl -- combined with
+		// unicode-bidi: isolate (the UA default for table cells), that
+		// bidi-reorders a signed number's minus sign to the visual end
+		// ("22-" instead of "-22") even though the DOM text content itself
+		// ("-22") was always correct. Numbers are always LTR regardless of
+		// the surrounding message's language.
+		direction: ltr;
 	}
 }
 

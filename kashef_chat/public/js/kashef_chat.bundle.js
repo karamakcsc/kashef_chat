@@ -30,7 +30,15 @@
 	// Window controls (resize/maximize/minimize) -- purely client-side UI
 	// state, persisted only in localStorage (never sent to the server).
 	const MIN_PANEL_WIDTH = 340;
-	const DEFAULT_PANEL_WIDTH = 380;
+	// Wide enough for the header's logo + two-line title block + all 7
+	// header icon buttons (history/new-chat/collaborate/approvals/minimize/
+	// maximize/close) on one row without wrapping/crowding -- verified
+	// against the actual compiled header markup/CSS, not an arbitrary
+	// round number. Narrower than this (e.g. after a manual drag down to
+	// MIN_PANEL_WIDTH) is expected to crowd the header; the title/subtitle
+	// truncate with an ellipsis at that point instead of wrapping (see
+	// .kashef-chat-title/.kashef-chat-subtitle in the SCSS).
+	const DEFAULT_PANEL_WIDTH = 440;
 	// Gap kept between the panel's maximized/max-drag edge and the opposite
 	// side of the available Desk area (screen edge on one side, Frappe's own
 	// sidebar on the other), so the panel never visually touches either.
@@ -473,6 +481,244 @@
 		};
 		$handle.on("pointerup", end_drag);
 		$handle.on("pointercancel", end_drag);
+	}
+
+	// Auto-grow only -- never fights a width the user (or an earlier
+	// auto-grow) already set by shrinking it back down once wide content is
+	// gone/scrolled past. Reuses set_panel_width() so the result is
+	// indistinguishable from a manual resize (maximize/restore, save/restore
+	// on reopen, etc. all keep working off state.panel_width as usual).
+	function grow_panel_for_content(min_width) {
+		if ($panel.hasClass("kashef-chat-resizing")) return;
+		if (min_width > state.panel_width) set_panel_width(min_width);
+	}
+
+	// A couple of px of slack for border/subpixel rounding between the
+	// measured overflow and the panel width that actually eliminates it --
+	// not a guess at how wide the content "should" be, just rounding slack
+	// on top of a real measurement.
+	const TABLE_FIT_SAFETY_PX = 2;
+
+	// Real, measured overflow: how much wider the table wants to be than the
+	// space it was actually given, taken directly from the rendered DOM
+	// (scrollWidth - clientWidth on .kashef-chat-table-wrap, which already
+	// has overflow-x: auto) -- not an estimate from column count/text length.
+	function measure_table_overflow(wrap_el) {
+		return Math.max(0, wrap_el.scrollWidth - wrap_el.clientWidth);
+	}
+
+	// A single measure-then-grow pass can under-shoot: growing the panel
+	// gives every <td> more room, and <td> (unlike <th>, which is forced
+	// nowrap -- see .kashef-chat-table th above) is allowed to word-wrap
+	// (overflow-wrap: break-word). A cell that was wrapped across two lines
+	// at the narrower width can un-wrap to one line once it has more room,
+	// which *increases* the table's true required width beyond what the
+	// original, narrower snapshot showed -- a one-shot measurement can't see
+	// that follow-on growth. So this re-measures after each grow and keeps
+	// going while the table still overflows, rather than trusting the very
+	// first snapshot. set_panel_width() writes the panel's width via a
+	// synchronous inline style, and reading scrollWidth/clientWidth right
+	// after forces the browser to synchronously recompute layout for that
+	// read -- so each pass here reflects the real, current layout, no extra
+	// animation frame needed between passes. Bounded (not an infinite
+	// while-loop) purely as a safety net: it already stops itself as soon as
+	// either the table stops overflowing or grow_panel_for_content can't
+	// grow any further (max-width cap, or a drag in progress), which in
+	// practice is within a pass or two.
+	const TABLE_FIT_MAX_PASSES = 6;
+
+	function fit_table_wrap(wrap_el) {
+		for (let i = 0; i < TABLE_FIT_MAX_PASSES; i++) {
+			const overflow = measure_table_overflow(wrap_el);
+			if (overflow <= 0) return;
+			const width_before = state.panel_width;
+			grow_panel_for_content(state.panel_width + overflow + TABLE_FIT_SAFETY_PX);
+			// Nothing changed -- either already at the max-width cap, or a
+			// manual drag is in progress (grow_panel_for_content no-ops then).
+			// Further passes would just repeat the same measurement forever.
+			if (state.panel_width === width_before) return;
+		}
+	}
+
+	// Two independent, real (not guessed) signals -- either one alone misses
+	// cases the other catches:
+	//
+	// 1. Two of the chart's own rendered text labels (axis ticks, legend,
+	//    data values -- any chart type, wherever frappe-charts puts SVG
+	//    text) whose real laid-out boxes genuinely overlap on screen right
+	//    now. Confirmed live as the correct signal for a bar chart with a
+	//    handful of long labels. For a pie specifically, frappe-charts'
+	//    built-in legend (the one thing on a pie this signal would ever
+	//    have needed to catch -- a pie has no axis, and renders no other
+	//    SVG text) is turned off entirely at the source in render_chart()
+	//    (`showLegend: type !== "pie"`), because that legend's truncation
+	//    is a fixed, non-configurable 18-character slice done independent
+	//    of container width -- confirmed live, not fixable by widening --
+	//    see the comment at that showLegend line. So a pie has no SVG text
+	//    left for this signal to find, and correctly never reports cramped
+	//    for legend reasons: there's nothing further widening it could fix.
+	// 2. For a bar/line chart specifically (not pie), many data points can
+	//    be cramped even when no two rendered labels literally overlap:
+	//    frappe.utils.make_chart's own set_space_label_ratio
+	//    (frappe/utils/utils.js) thins out which x-axis ticks it even draws
+	//    once there are more than ~10 labels, specifically to avoid the
+	//    overlap signal (1) would otherwise catch -- so a chart can still
+	//    be too dense to read with none of its (fewer, already-thinned)
+	//    visible labels touching each other. Caught here instead by real
+	//    geometry: the container's actual, live clientWidth (not the
+	//    chart's own <svg width> attribute -- that's the exact value this
+	//    whole fix exists to stop trusting) divided by the real category
+	//    count, against a fixed minimum px-per-category -- the same kind of
+	//    legitimate, small constant as TABLE_FIT_SAFETY_PX, not a guess
+	//    about how wide the chart "should" be. Not applied to pie: a pie's
+	//    own diagram size is governed by the fixed `height: 220` passed to
+	//    make_chart, not by width, so more panel width doesn't make a
+	//    many-slice pie's diagram any more legible either way.
+	const CATEGORY_CHART_MIN_PX_PER_CATEGORY = 28;
+
+	function is_chart_cramped(wrap_el, chart_type, category_count) {
+		const rects = [];
+		wrap_el.querySelectorAll("svg text").forEach((t) => {
+			const r = t.getBoundingClientRect();
+			if (r.width > 0 && r.height > 0) rects.push(r);
+		});
+		for (let i = 0; i < rects.length; i++) {
+			for (let j = i + 1; j < rects.length; j++) {
+				const a = rects[i];
+				const b = rects[j];
+				const overlap_x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+				const overlap_y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+				if (overlap_x > 1 && overlap_y > 1) return true;
+			}
+		}
+
+		if (chart_type !== "pie" && category_count > 0) {
+			if (wrap_el.clientWidth / category_count < CATEGORY_CHART_MIN_PX_PER_CATEGORY) return true;
+		}
+
+		return false;
+	}
+
+	// Growing the *panel* does NOT, on its own, make a chart's own container
+	// any wider -- confirmed live (a prior fix that only called chart.draw()
+	// after the panel grow had no effect at all, for every chart type).
+	// Root cause: .kashef-chat-msg-user/-assistant set align-self: flex-end/
+	// flex-start (so bubbles hug their own content and left/right-align
+	// instead of stretching full-width, the usual chat-bubble look) --
+	// .kashef-chat-msg therefore shrink-wraps to its content's own preferred
+	// width (capped by its existing max-width: 85%), it does not stretch to
+	// fill the thread. A <table layout:auto>'s preferred width is
+	// content-driven and genuinely recomputes as more room becomes
+	// available (that's why fit_table_wrap's plain grow-and-let-CSS-flow
+	// approach works for tables) -- but a chart's <svg width="..."> is a
+	// REPLACED element's static, JS-set intrinsic size, not a CSS-computed
+	// one, so it never changes on its own. The result is a stable
+	// equilibrium: the bubble shrink-wraps to the chart's current (frozen)
+	// width, the chart's own container (.kashef-chat-chart, exactly the
+	// element passed to frappe.utils.make_chart() as "parent") in turn
+	// shrink-wraps to that same bubble, so updateWidth()'s
+	// this.parent.clientWidth read always comes back unchanged -- growing
+	// the panel around this equilibrium changes nothing inside it.
+	function widen_chart_container(wrap_el) {
+		const $msg = $(wrap_el).closest(".kashef-chat-msg");
+		if (!$msg.length) return;
+
+		// Breaks the bubble out of shrink-to-fit sizing. Deliberately
+		// "100%" rather than a computed pixel number: .kashef-chat-msg's own
+		// max-width: 85% (kashef_chat.bundle.scss) still caps the actual
+		// result, so this reads that existing rule back through the
+		// browser's own layout instead of duplicating "85%" -- and a plain
+		// `width` is a physical, non-directional property rtlcss never
+		// touches, so this is identical on an LTR or an RTL (mirrored)
+		// Desk with no direction-specific handling needed here at all; the
+		// available space it resolves against was already correctly grown
+		// by the RTL-aware get_max_panel_width()/grow_panel_for_content()
+		// call in fit_chart_wrap() just before this runs. Also never
+		// shrinks anything: content-driven shrink-to-fit width is always
+		// <= this same 85%-capped value, so this can only hold steady or
+		// grow, matching auto-grow's own "never shrink" rule for free.
+		$msg.css("width", "100%");
+
+		// .kashef-chat-msg-content (between the bubble and the chart) has
+		// no width rule of its own, so it already fills the bubble's
+		// now-larger content box by ordinary block layout -- only the
+		// chart's own container needs the same treatment, to stop IT
+		// shrink-wrapping to the chart's still-old width one level further
+		// in.
+		$(wrap_el).css("width", "100%");
+	}
+
+	// Only after the container chain above has an explicit, correct width
+	// does redrawing the chart mean anything: chart.draw() with no
+	// arguments unconditionally re-runs frappe-charts' own updateWidth()
+	// (which reads the container's live clientWidth) before re-rendering --
+	// frappe-charts does carry its own ResizeObserver meant to do this
+	// automatically on a container resize, but per the above, the container
+	// was never actually resizing in the first place, so there was nothing
+	// for it to react to.
+	function redraw_chart(wrap_el) {
+		const chart = $(wrap_el).data("kashef-chart-instance");
+		if (chart && typeof chart.draw === "function") chart.draw();
+	}
+
+	// Unlike a table (which needs a converging measure-grow-remeasure loop
+	// -- see fit_table_wrap -- because each grow can reveal more required
+	// width in stages as wrapped <td> text un-wraps), a cramped chart always
+	// grows straight to the same max width manual maximize uses: there's no
+	// reliable, real measurement of "how many more pixels would fix this"
+	// the way a table's scrollWidth overflow gives one (see is_chart_cramped
+	// above), so a single grow-then-redraw pass is both correct and all
+	// that's possible -- if it's still cramped at the actual max width,
+	// there is no more room to give it either way.
+	function fit_chart_wrap(wrap_el) {
+		const $w = $(wrap_el);
+		const chart_type = $w.data("kashef-chart-type");
+		const category_count = $w.data("kashef-chart-category-count") || 0;
+		if (!is_chart_cramped(wrap_el, chart_type, category_count)) return;
+
+		const width_before = state.panel_width;
+		grow_panel_for_content(get_max_panel_width());
+		// Nothing changed -- already at the cap, or a manual drag is in
+		// progress (grow_panel_for_content no-ops then) -- so the container
+		// didn't actually get any wider and there's nothing new to redraw.
+		if (state.panel_width === width_before) return;
+
+		widen_chart_container(wrap_el);
+
+		redraw_chart(wrap_el);
+	}
+
+	// Called once per rendered message, right after it's appended to its
+	// target container (see render_message). Deferred one animation frame
+	// rather than measuring synchronously: at the point render_table()/
+	// render_chart() actually build a table/chart, their container is still
+	// detached (not yet appended to $msg, let alone $target) -- and
+	// frappe.utils.make_chart's initial draw happens against that detached
+	// (zero-size) container. The correct, final layout only lands once
+	// frappe-charts' own ResizeObserver notices the container get its real
+	// size after THIS function's caller attaches $msg to the live thread,
+	// which fires asynchronously, not before this function returns. One
+	// rAF is enough to land after that -- ResizeObserver notifications are
+	// delivered as part of the browser's rendering steps, ahead of the next
+	// requestAnimationFrame callback in the same frame. A table needs no
+	// such wait (its layout is plain synchronous CSS box layout with no
+	// library involved), but measuring it alongside the chart here rather
+	// than separately costs an imperceptible one-frame delay and keeps this
+	// to one hook instead of two different timings.
+	function fit_panel_to_message_content($msg) {
+		requestAnimationFrame(() => {
+			// The message may have been removed already (e.g. truncated by an
+			// edit-and-resend/regenerate that landed within the same frame) --
+			// nothing to measure or grow for in that case.
+			if (!document.body.contains($msg[0])) return;
+
+			$msg.find(".kashef-chat-table-wrap").each(function () {
+				fit_table_wrap(this);
+			});
+			$msg.find(".kashef-chat-chart").each(function () {
+				fit_chart_wrap(this);
+			});
+		});
 	}
 
 	// Small transient banner near the floating launcher -- the one thing
@@ -3421,6 +3667,7 @@
 		}
 
 		$target.append($msg);
+		fit_panel_to_message_content($msg);
 		return $msg;
 	}
 
@@ -3806,8 +4053,16 @@
 
 	const SEP_ROW_RX = /^[|\-:\s]+$/;
 
+	// Arabic-Indic digits (٠-٩, U+0660-U+0669) map 1:1 onto ASCII 0-9 by code
+	// point order -- Number() only understands ASCII digits, so a numeric
+	// column written with Arabic-Indic numerals would otherwise fail this
+	// check and silently lose its numeric column styling (right-align,
+	// monospace, and the RTL sign-direction fix above).
 	function is_numeric_cell(s) {
-		const cleaned = (s || "").replace(/[,،%٪\s]/g, "").trim();
+		const cleaned = (s || "")
+			.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+			.replace(/[,،%٪\s]/g, "")
+			.trim();
 		return cleaned !== "" && !isNaN(Number(cleaned));
 	}
 
@@ -4042,13 +4297,45 @@
 		}
 
 		try {
-			frappe.utils.make_chart($wrap.get(0), {
+			const chart = frappe.utils.make_chart($wrap.get(0), {
 				title: data.title || "",
 				data: { labels, datasets },
 				type,
 				height: 220,
 				colors,
+				// frappe-charts' own built-in legend (rendered as a
+				// "chart-legend" <g> of SVG <text> under the pie) truncates
+				// every label to a hard-coded 18 characters via an internal,
+				// non-configurable slice -- confirmed live in a sandbox
+				// render of frappe-charts itself: the same labels produce the
+				// exact same truncated text at container widths of 300px and
+				// 1200px alike, so no amount of auto-grow (the fix that does
+				// work for bar/line, below) can ever change it. Its only
+				// public on/off switch, config.truncateLegends, isn't a fix
+				// either: flipping it off renders full-length labels into
+				// the same fixed, non-configurable 150px-per-column grid the
+				// library lays legend entries out in internally, which then
+				// makes typical supplier-name-length labels overlap the next
+				// column whenever more than one entry shares a row -- and
+				// more container width makes that worse, not better, by
+				// fitting more 150px columns per row. render_pie_legend()
+				// below already renders Kashef's own separate legend/list
+				// right under the chart with the full, untruncated labels,
+				// so the simplest correct fix is to not render frappe-charts'
+				// broken, unfixable-via-width one at all for pies.
+				showLegend: type !== "pie",
 			});
+			// Kept for fit_chart_wrap()/redraw_chart(): frappe-charts' own
+			// ResizeObserver is meant to redraw this automatically whenever
+			// $wrap's size changes, but that wasn't reliably observed in
+			// practice once the panel later auto-grows for this chart -- so
+			// the instance is redrawn explicitly instead of trusting that.
+			// chart_type/category_count are read back by is_chart_cramped()
+			// (pie charts aren't width-cramped by data-point count the way
+			// bar/line are -- see there).
+			$wrap.data("kashef-chart-instance", chart);
+			$wrap.data("kashef-chart-type", type);
+			$wrap.data("kashef-chart-category-count", labels.length);
 		} catch (e) {
 			$wrap.text(JSON.stringify(data));
 			return;

@@ -3546,3 +3546,132 @@ Verified structurally, not visually:
   didn't happen: the resize/maximize/minimize interaction and the RTL
   mirroring both warrant an actual manual click-through (and an Arabic
   Desk session for the latter) before considering this done.
+
+## Bug fix: panel doesn't auto-grow for a wide table/bar/line chart, and a pie chart's own legend truncates regardless
+
+Reported symptom: a message bubble containing a table or chart stayed
+capped at the panel's default 440px width even when its content was
+genuinely too cramped to read, while the panel itself (per the window
+controls above) could already be dragged/maximized much wider by hand --
+auto-grow just never kicked in on its own the way it should for content
+that needs the room.
+
+### Root cause -- growing the *panel* alone changes nothing inside it
+
+`.kashef-chat-msg-user`/`-assistant` set `align-self: flex-end`/
+`flex-start` so message bubbles hug their own content width and
+left/right-align instead of stretching full width (the normal chat-bubble
+look). That means `.kashef-chat-msg` shrink-wraps to its content's
+preferred width, capped by its own `max-width: 85%` -- it does not stretch
+to fill the thread just because the panel around it got wider. A
+`<table>`'s preferred width is genuinely content-driven CSS box layout, so
+once its wrapper is allowed to grow, the browser recomputes it for free.
+A chart is different: `frappe-charts` sets an explicit `<svg width="...">`
+pixel attribute at draw time -- a replaced element's static, JS-set
+intrinsic size, not something CSS recomputes on its own -- so
+`.kashef-chat-chart` (the container passed to `frappe.utils.make_chart()`
+as `parent`) shrink-wraps to that frozen SVG width, which in turn
+shrink-wraps the bubble around it, a stable equilibrium that growing the
+panel around it does nothing to disturb. Confirmed live: an earlier
+attempt that only called `chart.draw()` after a panel grow had zero
+visible effect, for every chart type, until the container chain itself
+was given an explicit width first (see Fix).
+
+### Fix -- measure real overflow/crampedness, widen the container chain, then redraw
+
+Table and chart wrappers are each fitted once per rendered message,
+deferred one `requestAnimationFrame` after being appended (`fit_table_wrap`
+needs the table actually laid out; frappe-charts' initial draw happens
+against a still-detached, zero-size container, so a chart needs to wait
+for the real post-attach layout too):
+
+- **Tables** (`fit_table_wrap`/`measure_table_overflow`): real, measured
+  overflow (`scrollWidth - clientWidth` on `.kashef-chat-table-wrap`, which
+  already has `overflow-x: auto`), not a guess from column count/text
+  length. Grows the panel to `state.panel_width + overflow +
+  TABLE_FIT_SAFETY_PX` (a small, legitimate rounding-slack constant, not a
+  guess at the "right" width) and re-measures in a bounded loop
+  (`TABLE_FIT_MAX_PASSES`), because a `<td>` (unlike `<th>`, forced
+  `nowrap`) can un-wrap across more than one grow pass as it gets more
+  room, which can reveal more required width than the first snapshot
+  showed.
+- **Bar/line charts** (`is_chart_cramped`/`widen_chart_container`/
+  `redraw_chart`/`fit_chart_wrap`): two independent real signals, since
+  either alone misses cases the other catches -- (1) any two of the
+  chart's own rendered SVG `text` boxes (axis ticks, legend, data values)
+  that genuinely overlap on screen right now, and (2) for bar/line
+  specifically, the container's live `clientWidth` divided by the real
+  category count against a fixed minimum px-per-category
+  (`CATEGORY_CHART_MIN_PX_PER_CATEGORY`) -- needed because
+  `frappe.utils.make_chart`'s own `set_space_label_ratio` thins out which
+  x-axis ticks it even draws past ~10 labels specifically to avoid
+  triggering signal (1), so a chart can still be too dense to read with
+  none of its remaining (already-thinned) labels touching each other. When
+  either signal fires: grow the panel to its max width
+  (`grow_panel_for_content(get_max_panel_width())` -- a cramped chart, unlike
+  a table, has no reliable "how many more px would fix this" measurement,
+  so a single grow-to-max-then-redraw pass is both correct and all that's
+  possible), then explicitly set `width: 100%` on both `.kashef-chat-msg`
+  and `.kashef-chat-chart` (`widen_chart_container` -- reads the bubble's
+  own existing `max-width: 85%` back through the browser's layout rather
+  than duplicating that number, and is a plain, non-directional CSS
+  property so it needs no RTL-specific handling), then call `chart.draw()`
+  with no arguments (`redraw_chart` -- unconditionally re-runs
+  frappe-charts' own `updateWidth()`, which reads the container's now-
+  actually-different `clientWidth`, before re-rendering).
+- **Pie charts -- different problem, not fixable by any of the above**:
+  live-tested with real long supplier names (e.g. "Summit Traders Ltd.",
+  "Zuckerman Security Ltd."), the *label text itself* in frappe-charts'
+  built-in legend row under the pie SVG was cut off mid-word, even though
+  the panel was already at its max width and there was plenty of room
+  available. Investigated by instantiating the actual `frappe-charts`
+  library (the same UMD build this app loads) in a throwaway Node+jsdom
+  sandbox and rendering that exact pie with those exact labels: at a
+  300px-wide container **and** a 1200px-wide container, the legend text
+  came back byte-for-byte identical (`"Summit Traders ..."`) -- proving
+  the truncation is a hard-coded, non-configurable 18-character
+  `text.slice()` frappe-charts applies to its pie legend labels
+  internally, completely independent of container width. No amount of
+  widening/redrawing (the exact mechanism above that does work for
+  bar/line) can ever change it. Also tested flipping frappe-charts' one
+  relevant option, `config.truncateLegends: false`: full labels do render,
+  but into a fixed, non-configurable 150px-per-column grid the library
+  lays legend entries out in internally -- a typical full supplier name is
+  wider than 150px, so it overlaps the next column whenever more than one
+  legend entry shares a row, and a *wider* container makes that worse, not
+  better, by fitting more 150px columns per row. Given `render_chart()`
+  already builds its own separate, correct legend/list under the chart
+  (`render_pie_legend()`, added earlier for the value/% breakdown -- see
+  the pie-chart-color entry above), the fix is to stop rendering
+  frappe-charts' broken, unfixable-via-width one for pies at all:
+  `showLegend: type !== "pie"` in the `frappe.utils.make_chart()` call.
+  `is_chart_cramped()`'s existing SVG-text-overlap signal (1) still runs
+  for pie (a pie has no axis, so it was already the only signal that ever
+  applied), and now correctly never fires for legend reasons, since there
+  is no legend SVG text left for it to find.
+
+### Verification
+
+- Bar/line charts and tables: live-tested on the real dev Desk, on both
+  an English (LTR) site and an Arabic (RTL) site (`User.language` flipped
+  and back). Confirmed via `getBoundingClientRect()`/the SVG's own `width`
+  attribute that a genuinely cramped bar/line chart's container and SVG
+  both grow (no longer frozen at the 300px default), identically on LTR
+  and RTL, with zero panel overflow; confirmed a chart with only 2-3
+  short labels correctly does *not* grow (nothing to fix); confirmed
+  plain long text with no table/chart still does not trigger any
+  auto-grow, on a fresh session with `localStorage['kashef_chat_panel_width']`
+  cleared.
+- Pie legend fix: **not live-browser-verified** -- no browser available in
+  this sandbox. Verified instead by: the jsdom+real-frappe-charts
+  reproduction above (which is what found the true root cause, rather
+  than assuming container width was the problem the way it is for
+  bar/line); `node --check` on the built file; a second jsdom check that
+  `showLegend: false` renders a pie with zero leftover `svg text` elements
+  and no errors; `bench build --app kashef_chat` completing cleanly;
+  `git diff --stat` touching only the two expected files
+  (`kashef_chat.bundle.js`/`kashef_chat.bundle.scss`); and confirming by
+  reading the diff that `is_chart_cramped`/`widen_chart_container`/
+  `redraw_chart`/`fit_chart_wrap`'s function bodies are unchanged by the
+  pie-specific fix. Still needs an actual live pie chart with long labels
+  on a real Desk (both LTR and RTL) before considering this closed.

@@ -19,7 +19,10 @@ chips (Desk line icons, no emoji) that prefill the composer, searchable
 conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
-with transcription, rich reply rendering (tables/charts with export to
+with transcription, rich reply rendering (tables/charts, auto-widening the
+panel on its own whenever a table or bar/line chart is genuinely too
+cramped at the default width — never shrinking, never firing for plain
+text or a chart with nothing to fix — with export to
 PDF/Excel/email and save-to-dashboard, `<open_document>` references —
 one or several — rendered as compact, tappable reference rows, not raw
 tag text or a plain link; tapping one opens that single document's full
