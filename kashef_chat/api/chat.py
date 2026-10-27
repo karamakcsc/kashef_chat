@@ -6,6 +6,7 @@ from frappe import _
 from kashef_chat.api import agent as agent_loop
 from kashef_chat.collaborate import settings as permissions_settings
 from kashef_chat.history import notes_store
+from kashef_chat.utils import file_reader
 from kashef_chat.utils.attachments import validate_attachment
 
 SYSTEM_CONTEXT_PLACEHOLDER = "{{SYSTEM_CONTEXT}}"
@@ -98,8 +99,9 @@ def send_message(session_name=None, message="", attachments=None, provider=None,
 
 	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
 
-	llm_message = _build_llm_user_message(message, attachments)
-	llm_history = _wire_to_llm_history(prior_wire_messages) + [llm_message]
+	reader_row = settings.get_file_reading_provider_row(provider_row)
+	llm_message = _build_llm_user_message(message, attachments, reader_row)
+	llm_history = _wire_to_llm_history(prior_wire_messages, reader_row) + [llm_message]
 
 	wire_attachments = [
 		notes_store.attachment_to_wire(a["name"], a["mime"], a["url"], a.get("is_private"))
@@ -148,8 +150,9 @@ def edit_and_resend(session_name, message_index, edited_text, attachments=None, 
 	prior_wire_messages = messages[:message_index]
 	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
 
-	llm_message = _build_llm_user_message(edited_text, attachments)
-	llm_history = _wire_to_llm_history(prior_wire_messages) + [llm_message]
+	reader_row = settings.get_file_reading_provider_row(provider_row)
+	llm_message = _build_llm_user_message(edited_text, attachments, reader_row)
+	llm_history = _wire_to_llm_history(prior_wire_messages, reader_row) + [llm_message]
 
 	wire_attachments = [
 		notes_store.attachment_to_wire(a["name"], a["mime"], a["url"], a.get("is_private"))
@@ -183,7 +186,7 @@ def regenerate(session_name, message_index, provider=None, request_id=None):
 	settings = _enabled_settings()
 	prior_wire_messages = messages[:message_index]
 	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
-	llm_history = _wire_to_llm_history(prior_wire_messages)
+	llm_history = _wire_to_llm_history(prior_wire_messages, settings.get_file_reading_provider_row(provider_row))
 
 	return _run_agent_turn(settings, provider_row, prior_wire_messages, None, llm_history, session_name, request_id)
 
@@ -276,35 +279,41 @@ def _validate_attachments(attachments):
 			validate_attachment(a["url"])
 
 
-def _build_llm_user_message(message, attachments):
-	context_lines = []
-	for a in attachments:
-		if a.get("url"):
-			context_lines.append(
-				f'📎 File "{a["name"]}" is saved on ERPNext server. file_url: "{a["url"]}"\n'
-				f'   MIME: {a["mime"]}\n'
-			)
-		elif a.get("base64"):
-			context_lines.append(
-				f'📎 Image "{a["name"]}" is embedded below as base64 (could NOT be saved to ERPNext).\n'
-				f'   MIME: {a["mime"]}\n'
-			)
-		else:
-			context_lines.append(f'📎 File "{a["name"]}" could not be uploaded to ERPNext.\n')
-
+def _build_llm_user_message(message, attachments, provider_row=None):
+	"""The file content itself (text and/or page images) goes into the
+	message -- see utils/file_reader.py -- so reading an attachment costs
+	no tool round trips and doesn't depend on FAC's OCR backend.
+	`provider_row` does the per-page vision transcription of scanned pages
+	and photos (Kashef Chat Settings' File Reading Provider, else the chat's own)."""
 	text = message
-	if context_lines:
-		text = "".join(context_lines) + "--- USER MESSAGE ---\n" + message
+	images = []
+	if attachments:
+		context, images = file_reader.read_attachments(attachments, provider_row)
+		text = context + "\n\n--- USER MESSAGE ---\n" + message
 
-	images = [{"mime": a["mime"], "data": a["base64"]} for a in attachments if a.get("base64")]
 	llm_message = {"role": "user", "content": text}
 	if images:
 		llm_message["images"] = images
 	return llm_message
 
 
-def _wire_to_llm_history(wire_messages):
-	return [{"role": m["r"], "content": m.get("t") or ""} for m in wire_messages]
+def _wire_to_llm_history(wire_messages, provider_row=None):
+	"""Persisted messages only keep the attachment's file_url, so the most
+	recent attachment-bearing user message is re-read here -- otherwise a
+	follow-up ("what's the total on page 2?") or a regenerate would reach
+	the model with the file silently gone. Older attachments stay as plain
+	text to keep every later turn cheap."""
+	last_with_files = next(
+		(i for i in range(len(wire_messages) - 1, -1, -1) if wire_messages[i]["r"] == "user" and wire_messages[i].get("at")),
+		None,
+	)
+	history = []
+	for i, m in enumerate(wire_messages):
+		if i == last_with_files:
+			history.append(_build_llm_user_message(m.get("t") or "", _wire_attachments_to_api(m["at"]), provider_row))
+		else:
+			history.append({"role": m["r"], "content": m.get("t") or ""})
+	return history
 
 
 def _render_system_prompt(template):

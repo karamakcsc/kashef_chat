@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 kashef_chat.patches.v0_2.migrate_dm_to_rooms
 kashef_chat.patches.v0_3.fix_system_prompt_corruption
+kashef_chat.patches.v0_4.update_file_handling_rule

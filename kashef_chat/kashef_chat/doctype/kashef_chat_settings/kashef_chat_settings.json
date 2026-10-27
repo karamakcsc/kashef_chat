@@ -10,6 +10,7 @@
   "allow_user_provider_choice",
   "column_break_1",
   "default_provider",
+  "file_reading_provider",
   "max_agent_iterations",
   "system_prompt",
   "providers_section",
@@ -39,6 +40,12 @@
    "fieldname": "default_provider",
    "fieldtype": "Data",
    "label": "Default Provider"
+  },
+  {
+   "fieldname": "file_reading_provider",
+   "fieldtype": "Data",
+   "label": "File Reading Provider",
+   "description": "Provider Name (from the Providers table) used to read photos and scanned PDF pages. Leave empty to use the chat's own provider. Pick a strong vision model — handwriting accuracy depends almost entirely on it."
   },
   {
    "default": "20",
@@ -77,7 +84,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-07-28 00:00:00.000000",
+ "modified": "2026-10-27 23:51:28.524702",
  "modified_by": "Administrator",
  "module": "Kashef Chat",
  "name": "Kashef Chat Settings",

@@ -13,6 +13,22 @@ class KashefChatSettings(Document):
 						self.default_provider
 					)
 				)
+		if self.get("file_reading_provider"):
+			names = {row.provider_name for row in self.providers}
+			if self.file_reading_provider not in names:
+				frappe.throw(
+					_("File Reading Provider {0} does not match any row in the Providers table").format(
+						self.file_reading_provider
+					)
+				)
+
+	def get_file_reading_provider_row(self, chat_provider_row):
+		"""The row used to transcribe photos/scanned pages (utils/file_reader.py):
+		the configured File Reading Provider if it's enabled, else the chat's own."""
+		for row in self.providers:
+			if row.is_enabled and row.provider_name == self.get("file_reading_provider"):
+				return row
+		return chat_provider_row
 
 	def get_provider_row(self, provider_name=None):
 		"""Resolve the Kashef Chat Provider row to use: explicit name, else default, else first enabled."""

@@ -1410,11 +1410,13 @@
 		const api_attachments = [];
 
 		for (const att of pending) {
-			if (att.file && att.mime.startsWith("image/") && !att.base64) {
-				att.base64 = await read_base64(att.file);
-			}
 			if (!att.uploaded && att.file) {
 				await upload_attachment(att);
+			}
+			// The server reads uploaded files itself (kashef_chat/utils/file_reader.py);
+			// the browser's base64 copy is only the fallback for a failed image upload.
+			if (!att.url && att.file && att.mime.startsWith("image/") && !att.base64) {
+				att.base64 = await read_base64(att.file);
 			}
 			api_attachments.push({
 				name: att.name,
