@@ -3963,3 +3963,118 @@ produced the list lines it renders. There's no browser on the server, so the
 visual check still needs a person.
 
 Tests: `kashef_chat/tests/test_display_blocks.py` (no site needed): display blocks, safe_text and the payload round trip.
+
+## Chat turns run as background jobs; photos are read on demand
+
+### Why
+
+A live Desk chat with a photo and a spreadsheet in one message failed with
+"Request Timed Out" after about 120 s. Nothing was created, and the user's
+message was lost: the Note was written only after the reply.
+
+Evidence (poc, 2026-11-05):
+- gunicorn's `web.error.log` had `WORKER TIMEOUT`, with the stack inside
+  `agent.run` → `llm.send` → the OpenAI HTTP call. gunicorn's `-t 120` is shared
+  by every site on the bench, so raising it is not the fix.
+- A console reproduction of the same turn, by stage:
+
+  | Stage | Time |
+  |---|---|
+  | `read_attachments` (photo transcript already cached) | 0.1 s |
+  | Model round 1 (decides to call tools) | 8.0 s |
+  | Two tool calls | 0.7 s |
+  | Model round 2 (writes the reply) | 75.5 s |
+  | **Total** | **84.5 s** |
+
+  Uncached, the vision pass on the photo adds about 30 s with gpt-5-mini, which
+  pushes the turn past 120 s. The real cost is the main model writing long
+  replies: with the file text inline, it retyped the rows itself.
+
+### What changed
+
+**1. Background turns** (`api/chat.py`)
+- `send_message`, `edit_and_resend` and `regenerate` now:
+  1. save the user's message to the Note **first**;
+  2. queue `run_turn_job` on the `long` queue (`timeout=900`,
+     `job_id=kashef_chat_turn::<site>::<request_id>`, `enqueue_after_commit`);
+  3. return `{session_name, request_id, queued: true}` at once.
+- The job publishes `kashef_chat_progress` (`reading`, `thinking`, `tool`) and
+  then `kashef_chat_turn` (`done`, `cancelled` or `error`) to the user over
+  realtime.
+- It also keeps the latest state in Redis for an hour, which the browser polls
+  every 4 s through `get_turn_result` in case realtime is down.
+- A failed turn ends with a clear error message in the chat. The user's message
+  stays in the Note.
+
+**2. Guards**
+- **Old browser tabs.** A tab still running the previous bundle expects the
+  reply in the response, and showed "Cannot read properties of undefined
+  (reading 'tool_calls')" while the turn ran fine in the background. The new
+  bundle sends `turn_mode: "async"`. Calls without it are refused *before
+  anything is saved*, with "Kashef Chat was updated. Please reload the page".
+- **One turn per chat.** A Redis busy key per Note, cleared when the turn ends
+  or after 16 min. A second message while a reply is being prepared is refused.
+  Before this, a re-send during a running turn left the Note as user, user,
+  assistant.
+
+**3. Stop works again**
+- `is_cancelled()` read the cancel flag with `frappe.cache.get_value`, which
+  also stores the result (even `None`) in `frappe.local.cache`. The first
+  "not cancelled" answer was therefore served for the rest of the turn, and Stop
+  was never seen.
+- Cancel flags and turn results are now read with `use_local_cache=False`.
+
+**4. Timeouts well below every limit** (`api/agent.py`)
+
+| Limit | Value |
+|---|---|
+| Each chat model call (client timeout) | 150 s |
+| Whole turn, checked before each model call | 420 s |
+| Each vision transcription call | 90 s |
+| The RQ job | 900 s |
+
+A timeout, rate limit or bad API key becomes a short message in the user's
+terms (`agent.friendly_error`).
+
+**5. Photos and scanned pages are read on demand** (`utils/file_reader.py`,
+`api/builtin_tools.py`)
+- `read_attachments(..., defer_vision=True)` (the Desk chat) still reads text
+  inline: PDFs with a text layer, spreadsheets, documents. These are cheap.
+- It skips the vision pass. For each photo or scanned page it tells the model
+  the file has not been read yet. The model then either:
+  - calls the built-in tool `read_attachment(file_url)`, which runs the usual
+    vision pass with the File Reading Provider (same permission check, same
+    cache); or
+  - hands the file to another app's tool that reads it itself.
+- `read_attachment` is offered only to the in-process Desk chat. MCP clients
+  and the mobile app are unchanged.
+
+**Trade-off.**
+- A plain "what does this photo say" chat now costs one extra model round,
+  about 5–8 s.
+- A chat that passes the file to a tool that reads it itself no longer pays for
+  a vision pass whose result is thrown away (about 30 s with gpt-5-mini).
+- The transcript also stays out of the context, so the model can't retype it.
+- The photo itself is still attached to the main turn, as before.
+
+### Verified on poc (console, the same server path the browser uses; 2026-11-05)
+
+| Scenario | Request returned | First progress | Total | Tools |
+|---|---|---|---|---|
+| Photo + spreadsheet in one message | 0.56 s | 3.1 s | 67.2 s | `kashef_recon_ingest_file` ×2 |
+| Photo alone, in a new chat | 0.04 s | 2.5 s | 24.6 s | none (asks to confirm) |
+| Spreadsheet, a second message in the same chat | 0.05 s | 2.6 s | 20.1 s | none (asks to confirm) |
+| Reply «نعم» in the one-message chat | 0.13 s | 2.6 s | 27.2 s | `kashef_recon_start`, giving KRC-2026-00006 |
+| Reply «نعم» in the two-message chat | 0.04 s | 2.6 s | 67.7 s | `kashef_recon_ingest_file` ×2, `kashef_recon_start`, giving KRC-2026-00007 |
+| Stop pressed at the first progress | — | 3.0 s | cancelled at 9.0 s | none; the Note keeps only the user's message |
+
+- In every case the Note held the user's message before the reply arrived.
+- The model asks for confirmation before creating records (the system prompt's
+  rule), so a reconciliation takes two turns: the request, then «نعم».
+- Both reconciliations:
+  - reuse the statements already read from the same files;
+  - load as Desk forms;
+  - have 10 rows pending review, so Submit stays guarded.
+- The old-tab guard and the busy guard both refused as described.
+- There's no browser on the server, so the panel itself (progress line, Stop
+  button) still needs a person to look at it.

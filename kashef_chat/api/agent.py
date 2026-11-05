@@ -29,14 +29,31 @@ call or tool execution -- neither does the mobile app.
 """
 
 import json
+import time
 
 import frappe
+from frappe import _
 
+from kashef_chat.api import builtin_tools
 from kashef_chat.integrations import fac_bridge
 from kashef_chat.llm.factory import get_provider
 from kashef_chat.utils import display_blocks as blocks_util
 
 MAX_TOOL_OUTPUT_CHARS = 12000
+# A transcript from read_attachment is the content the user asked for; it may
+# be as long as the reader's own cap.
+MAX_BUILTIN_OUTPUT_CHARS = 60000
+
+# Each model call, and the whole turn, end well before the background job's own
+# limit (chat.TURN_JOB_TIMEOUT_SEC = 900 s), so the user gets a clear message
+# instead of a dead job. 150 s per call covers the longest replies measured on
+# the POC site (gpt-5-mini wrote one in ~75 s).
+CHAT_LLM_TIMEOUT_SEC = 150
+TURN_BUDGET_SEC = 420
+TURN_BUDGET_MESSAGE = (
+	"This is taking longer than allowed, so I stopped here. Try a narrower request, "
+	"or send the files one at a time."
+)
 
 STALL_NUDGE_TEXT = (
 	"Based on all the tool results above, write your final answer to the user NOW. "
@@ -48,7 +65,16 @@ CAP_REACHED_MESSAGE = (
 )
 
 
-def run(settings, provider_row, history, system_prompt, is_cancelled=None, display_blocks=False):
+def run(
+	settings,
+	provider_row,
+	history,
+	system_prompt,
+	is_cancelled=None,
+	display_blocks=False,
+	builtin_tools=False,
+	on_progress=None,
+):
 	"""
 	Runs the tool-calling agent loop and returns a single dict:
 	{"content": str, "tokens_used": int | None, "tool_calls": [...], "cancelled": bool}.
@@ -58,6 +84,12 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None, displ
 	the final reply (see utils/display_blocks.py); the chat passes True together
 	with frappe.flags.kashef_chat_display_blocks.
 
+	`builtin_tools`: also offer kashef_chat's own tools (api/builtin_tools.py),
+	in-process chat turns only.
+
+	`on_progress(stage, detail)`: called before each model call ("thinking")
+	and each tool call ("tool", name), for the chat panel's progress line.
+
 	`is_cancelled` is a zero-arg callable checked between turns and between
 	tool calls; when it returns True, the loop stops immediately with
 	`"cancelled": True` and empty `"content"` -- the caller (chat.py) must not
@@ -65,9 +97,13 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None, displ
 	behavior of showing nothing when stopped before a turn completes.
 	"""
 	is_cancelled = is_cancelled or (lambda: False)
-	llm = get_provider(provider_row)
+	progress = on_progress or (lambda stage, detail=None: None)
+	llm = get_provider(provider_row, timeout=CHAT_LLM_TIMEOUT_SEC)
 	tools = fac_bridge.fetch_tools()
+	if builtin_tools:
+		tools = [*tools, *builtin_tools_list()]
 	max_iterations = settings.max_agent_iterations or 20
+	started = time.monotonic()
 
 	messages = list(history)
 	tool_calls_made = []
@@ -79,7 +115,15 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None, displ
 	for turn in range(max_iterations):
 		if is_cancelled():
 			return _cancelled_result(tool_calls_made)
+		if time.monotonic() - started > TURN_BUDGET_SEC:
+			return {
+				"content": finish(_(TURN_BUDGET_MESSAGE)),
+				"tokens_used": None,
+				"tool_calls": tool_calls_made,
+				"cancelled": False,
+			}
 
+		progress("thinking")
 		response = llm.send(messages, system_prompt=system_prompt, tools=tools or None)
 
 		if is_cancelled():
@@ -96,6 +140,7 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None, displ
 			for call in response["tool_calls"]:
 				if is_cancelled():
 					return _cancelled_result(tool_calls_made)
+				progress("tool", call["name"])
 				output = _execute_and_truncate(call, blocks)
 				messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
 				tool_calls_made.append({"name": call["name"], "input": call["input"], "output": output})
@@ -126,11 +171,36 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None, displ
 	}
 
 
+def builtin_tools_list():
+	return builtin_tools.TOOLS
+
+
+def friendly_error(exc):
+	"""A message for the chat when a turn fails; details go to the Error Log."""
+	name = type(exc).__name__
+	if "Timeout" in name or "timed out" in str(exc).lower():
+		return _(
+			"The assistant took too long to answer and was stopped. Please try again, or ask for something shorter."
+		)
+	if "RateLimit" in name:
+		return _("The assistant is busy right now (rate limit). Please try again in a minute.")
+	if "Authentication" in name or "PermissionDenied" in name:
+		return _("The assistant provider rejected the API key. Please check Kashef Chat Settings.")
+	return _("The assistant provider returned an error. Please try again.")
+
+
 def _cancelled_result(tool_calls_made):
 	return {"content": "", "tokens_used": None, "tool_calls": tool_calls_made, "cancelled": True}
 
 
 def _execute_and_truncate(call, blocks=None):
+	if call["name"] in builtin_tools.NAMES:
+		try:
+			output = _to_text(builtin_tools.execute(call["name"], call["input"]))
+		except Exception as e:
+			frappe.clear_messages()
+			output = f"Tool error: {e}"
+		return _truncate(output, MAX_BUILTIN_OUTPUT_CHARS)
 	try:
 		result = fac_bridge.execute_tool(call["name"], call["input"])
 		if blocks is not None:
@@ -154,12 +224,9 @@ def _execute_and_truncate(call, blocks=None):
 	return _truncate(output)
 
 
-def _truncate(text):
-	if len(text) > MAX_TOOL_OUTPUT_CHARS:
-		return (
-			text[:MAX_TOOL_OUTPUT_CHARS]
-			+ f"\n\n[... Result truncated — {len(text)} chars → {MAX_TOOL_OUTPUT_CHARS} chars shown]"
-		)
+def _truncate(text, limit=MAX_TOOL_OUTPUT_CHARS):
+	if len(text) > limit:
+		return text[:limit] + f"\n\n[... Result truncated — {len(text)} chars → {limit} chars shown]"
 	return text
 
 

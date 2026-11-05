@@ -58,12 +58,14 @@ MAX_TEXT_CHARS = 60000
 MAX_SHEET_ROWS = 1000
 
 TRANSCRIBE_WORKERS = 6
+# Per page; well below the chat turn's own limits (api/agent.py).
+TRANSCRIBE_TIMEOUT_SEC = 90
 # Bump when TRANSCRIBE_PROMPT changes so stale cached transcripts aren't reused.
 TRANSCRIBE_CACHE_VERSION = 1
 TRANSCRIBE_CACHE_TTL_SEC = 7 * 24 * 3600
 
 
-def read_attachments(attachments, provider_row=None):
+def read_attachments(attachments, provider_row=None, defer_vision=False):
 	"""Returns (context_text, images) for a list of {name, mime, url, base64}
 	attachments: `context_text` is the block to prepend to the user's message,
 	`images` the [{mime, data}] list for the provider. Each attachment is read
@@ -71,7 +73,15 @@ def read_attachments(attachments, provider_row=None):
 
 	`provider_row` (the chat's provider) enables the vision transcription
 	pass; without it -- or if that pass fails -- images go to the main turn
-	as-is."""
+	as-is.
+
+	`defer_vision`: text layers, spreadsheets and documents are still read here
+	(cheap, no model call), but photos and scanned pages are NOT transcribed:
+	the model is told they exist and can call the built-in read_attachment
+	tool (api/builtin_tools.py) when it needs them. Without this, a message
+	whose files another tool would read anyway (e.g. a reconciliation) paid a
+	vision pass up front, and the transcript pulled the model into answering
+	from it instead of using that tool (POC site, 2026-11-05)."""
 	results = []
 	for a in attachments:
 		if a.get("url"):
@@ -85,7 +95,7 @@ def read_attachments(attachments, provider_row=None):
 		results.append((a, result))
 
 	units = [unit for _, result in results for unit in result.get("units", [])]
-	if units and provider_row:
+	if units and provider_row and not defer_vision:
 		_transcribe_units(units, provider_row)
 
 	blocks = []
@@ -98,7 +108,16 @@ def read_attachments(attachments, provider_row=None):
 
 		texts = [result["text"]] if result.get("text") else []
 		attach = []
-		for unit in result.get("units", []):
+		units = result.get("units", [])
+		if defer_vision and units and a.get("url"):
+			kinds = "photo" if all(u["kind"] == "image" for u in units) else f"{len(units)} scanned page(s)"
+			lines.append(
+				f'   ⏳ The {kinds} in this file has NOT been read yet. If the user needs its content, call '
+				f'read_attachment with file_url "{a["url"]}". If another tool will take this file '
+				"(e.g. a reconciliation tool), use that tool instead and don't read it here."
+			)
+			units = []
+		for unit in units:
 			if unit.get("transcript"):
 				texts.append(f"--- {unit['label']} (transcribed from the image) ---\n{unit['transcript']}")
 				if unit["kind"] == "image":
@@ -127,7 +146,7 @@ def read_attachments(attachments, provider_row=None):
 				f"   ⚠️ The server could not read this file ({result['error']}). "
 				"Use extract_file_content(file_url) to read it."
 			)
-		else:
+		elif texts:
 			has_content = True
 		blocks.append("\n".join(lines))
 
@@ -171,7 +190,7 @@ def _transcribe_units(units, provider_row):
 	from kashef_chat.llm.factory import get_provider
 
 	try:
-		llm = get_provider(provider_row)
+		llm = get_provider(provider_row, timeout=TRANSCRIBE_TIMEOUT_SEC)
 	except Exception:
 		frappe.log_error(title="Kashef Chat: transcription provider unavailable", message=frappe.get_traceback())
 		return

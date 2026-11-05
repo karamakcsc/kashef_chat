@@ -16,8 +16,9 @@ relevant section before changing a feature, and add one for new work.
 
 | Path | What lives there |
 |---|---|
-| `kashef_chat/api/chat.py` | AI-chat endpoints: `send_message`, `edit_and_resend`, `regenerate`; builds the LLM message + history |
-| `kashef_chat/api/agent.py` | Tool-calling loop (ported from the mobile app), cancellation, stall nudge |
+| `kashef_chat/api/chat.py` | AI-chat endpoints: `send_message`, `edit_and_resend`, `regenerate` (save the user message, queue `run_turn_job`, return at once); `get_turn_result`; builds the LLM message + history |
+| `kashef_chat/api/builtin_tools.py` | Tools the Desk chat offers itself (not FAC): `read_attachment` reads a photo or scanned page on demand |
+| `kashef_chat/api/agent.py` | Tool-calling loop (ported from the mobile app), cancellation, stall nudge, timeouts (`CHAT_LLM_TIMEOUT_SEC`, `TURN_BUDGET_SEC`), `friendly_error` |
 | `kashef_chat/llm/` | `BaseProvider` + Anthropic / OpenAI providers (`Custom` = OpenAI wire format), `factory.get_provider(row)` |
 | `kashef_chat/integrations/fac_bridge.py` | FAC tool list + execution |
 | `kashef_chat/utils/file_reader.py` | **Server-side attachment reading** (see below) |
@@ -91,6 +92,17 @@ ps -eo pid,cmd | grep "[b]ench_helper frappe worker"       # workers: kill these
   offers no actions on them.
 - Keep kashef_chat generic: no code branch for a specific app or doctype. Use a
   hook.
+- **Chat turns run in a background job** (queue `long`). The web request only
+  saves the user's message and queues the turn; the reply arrives over realtime
+  (`kashef_chat_progress`, `kashef_chat_turn`), with `get_turn_result` as the
+  polling fallback. Never put a model call back in the web request: gunicorn's
+  120 s timeout is shared by every site. The client must send
+  `turn_mode="async"`; older tabs are told to reload. One turn per chat at a
+  time (busy key). See INTEGRATION_NOTES ("Chat turns run as background jobs").
+- **Read cross-process Redis flags with `use_local_cache=False`.**
+  `frappe.cache.get_value` also stores the value, even `None`, in
+  `frappe.local.cache`, so a polled flag never changes within a job. This is
+  what made Stop silently fail.
 - Never widen what a user can reach: every server-side read of a doc or file
   must check that user's own permission (see `_get_readable_file`).
 
@@ -130,8 +142,11 @@ had to pick FAC tools itself. In practice this failed in several ways:
 The client uploads the file. `upload_file` returns a URL, and
 `chat._validate_attachments` checks the attachment rules. Then
 `chat._build_llm_user_message(text, attachments, reader_row)` calls
-`file_reader.read_attachments(attachments, reader_row)`, which returns
-`(context_text, images)`. The user message becomes:
+`file_reader.read_attachments(attachments, reader_row, defer_vision=True)`,
+which returns `(context_text, images)`. With `defer_vision` (the Desk chat),
+photos and scanned pages are **not** transcribed up front. The model is told
+they are unread and calls `read_attachment` (or another app's tool that reads
+the file itself), which runs the vision pass described below. The user message becomes:
 
 ```
 📎 File "x.pdf" is saved on ERPNext server. file_url: "..."

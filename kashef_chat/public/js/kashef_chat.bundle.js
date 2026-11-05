@@ -1349,45 +1349,122 @@
 	// something with .abort() on it) so Stop can call .abort() on the real
 	// thing and actually cut the network connection, not just flip a UI flag
 	// while the request keeps running in the background.
+	// A chat turn runs as a background job (kashef_chat/api/chat.py): the call
+	// returns at once with {request_id, session_name}; the reply arrives over
+	// realtime (kashef_chat_turn), with polling as a fallback. A long turn
+	// (two attachments, several model calls) no longer hits the web server's
+	// 120 s limit, and the user's message is already saved when the call returns.
+	const TURN_POLL_MS = 4000;
+	const TURN_MAX_WAIT_MS = 15 * 60 * 1000;
+	const PROGRESS_LABELS = {
+		reading: __("Reading the attachments…"),
+		thinking: __("Thinking…"),
+	};
+
+	function set_progress(text) {
+		if (!$activeTyping) return;
+		let $p = $activeTyping.next(".kashef-chat-progress");
+		if (!$p.length) {
+			$p = $('<div class="kashef-chat-progress text-muted small" dir="auto"></div>').insertAfter($activeTyping);
+		}
+		$p.text(text || "");
+	}
+
+	function clear_typing() {
+		$activeTyping?.next(".kashef-chat-progress").remove();
+		$activeTyping?.remove();
+		$activeTyping = null;
+	}
+
+	function bind_turn_events() {
+		if (state.turn_events_bound || !frappe.realtime) return;
+		state.turn_events_bound = true;
+		frappe.realtime.on("kashef_chat_progress", (data) => {
+			const pending = state.pending_turn;
+			if (!pending || !data || data.request_id !== pending.request_id) return;
+			set_progress(data.stage === "tool" ? __("Running {0}…", [data.detail]) : PROGRESS_LABELS[data.stage] || "");
+		});
+		frappe.realtime.on("kashef_chat_turn", (data) => {
+			const pending = state.pending_turn;
+			if (pending && data && data.request_id === pending.request_id) settle_turn(data);
+		});
+	}
+
+	function settle_turn(result) {
+		const pending = state.pending_turn;
+		if (!pending) return;
+		state.pending_turn = null;
+		clearInterval(pending.poll);
+		clearTimeout(pending.deadline);
+		clear_typing();
+		state.sending = false;
+		update_send_button();
+		if (result.status === "done" || result.status === "cancelled") {
+			pending.resolve({
+				session_name: result.session_name,
+				cancelled: result.status === "cancelled",
+				reply: result.reply,
+			});
+		} else {
+			pending.reject(new Error(result.message || __("The assistant could not respond. Please try again.")));
+		}
+	}
+
 	function perform_agent_call(method, args) {
 		state.sending = true;
 		update_send_button();
 		$activeTyping = render_typing_indicator();
 		state.active_request_id = generate_request_id();
 		state.cancelled_by_user = false;
+		bind_turn_events();
 
-		const call_args = Object.assign({}, args, { request_id: state.active_request_id });
+		const request_id = state.active_request_id;
+		// turn_mode tells the server this panel waits for the reply over
+		// realtime/polling; an older open tab gets "please reload" instead.
+		const call_args = Object.assign({}, args, { request_id, turn_mode: "async" });
 		const xhr = frappe.call({ method, args: call_args });
 		state.active_xhr = xhr;
 
-		// jQuery 3.7's Deferred has .then()/.catch() but NO .finally(), so
-		// chaining .finally() here would throw a TypeError synchronously,
-		// before the response ever comes back, and state.sending would never
-		// reset. Resetting it explicitly in both branches instead.
-		return xhr
-			.then((r) => {
-				$activeTyping?.remove();
-				$activeTyping = null;
+		return new Promise((resolve, reject) => {
+			xhr.then((r) => {
 				state.active_xhr = null;
-				state.sending = false;
-				update_send_button();
-				return r.message;
-			})
-			.catch((e) => {
-				$activeTyping?.remove();
-				$activeTyping = null;
+				const queued = r.message || {};
+				// The Note exists now (the message is saved), even if the turn fails.
+				if (queued.session_name) state.current_session = queued.session_name;
+				if (state.cancelled_by_user) {
+					reject(new Error("cancelled"));
+					return;
+				}
+				set_progress(__("Queued…"));
+				const pending = { request_id, resolve, reject };
+				pending.poll = setInterval(() => {
+					frappe
+						.xcall("kashef_chat.api.chat.get_turn_result", { request_id })
+						.then((res) => {
+							if (res && ["done", "cancelled", "error"].includes(res.status)) settle_turn(res);
+						})
+						.catch(() => {});
+				}, TURN_POLL_MS);
+				pending.deadline = setTimeout(
+					() => settle_turn({ status: "error", message: __("No reply from the assistant. Please try again.") }),
+					TURN_MAX_WAIT_MS
+				);
+				state.pending_turn = pending;
+			}).catch((e) => {
 				state.active_xhr = null;
+				clear_typing();
 				// A user-initiated Stop already reset sending/button state and
 				// hid the typing indicator synchronously in
 				// cancel_current_generation() -- don't show a fake error
-				// banner for a connection we closed on purpose (matches the
-				// mobile app's own handling of its _CancelledException).
+				// banner for a call we stopped on purpose (matches the mobile
+				// app's own handling of its _CancelledException).
 				if (!state.cancelled_by_user) {
 					state.sending = false;
 					update_send_button();
 				}
-				throw e;
+				reject(e);
 			});
+		});
 	}
 
 	function render_agent_reply(msg) {
@@ -1585,18 +1662,20 @@
 
 		state.active_xhr?.abort();
 		state.active_xhr = null;
-		$activeTyping?.remove();
-		$activeTyping = null;
+		const pending = state.pending_turn;
+		if (pending) {
+			state.pending_turn = null;
+			clearInterval(pending.poll);
+			clearTimeout(pending.deadline);
+			pending.reject(new Error("cancelled"));
+		}
+		clear_typing();
 		state.sending = false;
 		update_send_button();
 
-		// Aborting our own connection above stops the CLIENT from waiting on
-		// this request, but doesn't interrupt Python already running
-		// server-side -- unlike the mobile app, where the whole tool-calling
-		// loop is client-side Dart code and closing its http.Client is enough
-		// on its own, here the loop runs entirely inside that one server
-		// request. This tells it to stop at the next turn/tool-call boundary
-		// instead of quietly finishing in the background.
+		// The turn runs in a background job: stopping the client's wait above
+		// doesn't stop it. This tells it to stop at the next model/tool-call
+		// boundary instead of quietly finishing (no assistant bubble is saved).
 		if (state.active_request_id) {
 			frappe.call({
 				method: "kashef_chat.api.chat.cancel_generation",
