@@ -257,16 +257,16 @@ def _read_client_image(attachment):
 		return {"units": [{"kind": "image", "label": "Image", "images": [image]}]}
 
 
-def _get_readable_file(file_url):
-	"""The File record behind file_url, only if the current user may read it.
-	validate_attachment() only checks the record exists -- without this, a
-	user could pass someone else's /private/files/... URL and have the server
-	read it into their chat."""
+def _get_readable_file(file_url, user=None):
+	"""The File record behind file_url, only if `user` (default: the session
+	user) may read it. validate_attachment() only checks the record exists --
+	without this, a user could pass someone else's /private/files/... URL and
+	have the server read it into their chat."""
 	name = frappe.db.get_value("File", {"file_url": file_url, "is_folder": 0}, "name")
 	if not name:
 		return None
 	file_doc = frappe.get_doc("File", name)
-	if not file_doc.has_permission("read"):
+	if not file_doc.has_permission("read", user=user):
 		return None
 	return file_doc
 
@@ -340,17 +340,21 @@ def _read_spreadsheet(content, ext):
 	if ext in ("xlsx", "xlsm"):
 		sheets = _read_xlsx_rows(content)
 	else:
-		import pandas as pd
-
-		engine = {"xls": "xlrd", "ods": "odf"}.get(ext)
-		frames = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None, dtype=str, engine=engine)
-		sheets = {name: frame.values.tolist() for name, frame in frames.items()}
+		sheets = _read_pandas_rows(content, ext)
 
 	parts = [_rows_to_text(rows, f"Sheet: {name}") for name, rows in sheets.items()]
 	return {
 		"summary": f"Spreadsheet, {len(sheets)} sheet(s): {', '.join(map(str, sheets))}.",
 		"text": _truncate("\n\n".join(parts)),
 	}
+
+
+def _read_pandas_rows(content, ext):
+	import pandas as pd
+
+	engine = {"xls": "xlrd", "ods": "odf"}.get(ext)
+	frames = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None, dtype=str, engine=engine)
+	return {name: frame.values.tolist() for name, frame in frames.items()}
 
 
 def _read_xlsx_rows(content):
@@ -410,8 +414,8 @@ def _rows_to_text(rows, title):
 	if _had_presentation_forms(text):
 		header += (
 			"\n⚠️ This sheet's Arabic was stored in visual order (PDF conversion): inside a cell the word "
-			'order may be reversed, e.g. "شركه الحكمه -: اسم الحساب" means "اسم الحساب: شركه الحكمه", and an '
-			'invoice ref like "٩٦٩ف" means "ف ٩٦٩".'
+			'order may be reversed, e.g. "شركه المثال -: اسم الحساب" means "اسم الحساب: شركه المثال", and an '
+			'invoice ref like "١٢٣ف" means "ف ١٢٣".'
 		)
 	if total_rows > MAX_SHEET_ROWS:
 		header += (
@@ -535,3 +539,66 @@ def _extension(name):
 	base = os.path.basename(name or "")
 	return base.rsplit(".", 1)[-1].lower() if "." in base else ""
 
+
+# ---------------------------------------------------------------- public API
+# A small, stable surface for apps that need the same permission-checked file
+# access and image/PDF/sheet primitives this reader uses (kashef_reconciliation
+# reads supplier statements with them). These wrap the private helpers above
+# without changing them, so the chat's own reading behaves exactly as before.
+
+
+def get_readable_file(file_url, user=None):
+	"""The File record behind file_url, or None unless `user` may read it."""
+	return _get_readable_file(file_url, user=user)
+
+
+def read_file_bytes(file_doc):
+	"""Raw bytes of a File record. File.get_content() would text-decode binaries."""
+	file_doc.validate_file_path()
+	with open(file_doc.get_full_path(), "rb") as f:
+		return f.read()
+
+
+def file_extension(name):
+	return _extension(name)
+
+
+def load_image(data):
+	"""PIL image from bytes: HEIC-capable, EXIF-rotated, RGB or L."""
+	return _load_image(data)
+
+
+def image_to_jpeg(image):
+	"""{"mime", "data"} (base64 JPEG), long side capped at IMAGE_MAX_SIDE."""
+	return _to_jpeg(image)
+
+
+def render_pdf_pages(content, dpi=PDF_RENDER_DPI, max_pages=MAX_PDF_PAGES):
+	"""(page_count, [PIL grayscale image per page]) for the first max_pages pages,
+	rendered regardless of any text layer -- for callers that read every page
+	with a vision model."""
+	import fitz
+
+	doc = fitz.open(stream=content, filetype="pdf")
+	images = []
+	for index in range(min(doc.page_count, max_pages)):
+		pix = doc[index].get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+		images.append(_load_image(pix.tobytes("png")))
+	return doc.page_count, images
+
+
+def read_sheet_rows(content, ext):
+	"""{sheet_name: [row tuples]} for xlsx/xlsm (openpyxl read-only) or xls/ods (pandas)."""
+	if ext in ("xlsx", "xlsm"):
+		return _read_xlsx_rows(content)
+	return _read_pandas_rows(content, ext)
+
+
+def cell_text(value):
+	"""A spreadsheet cell as display text: Excel dates without 00:00:00, integral floats as ints."""
+	return _cell_text(value)
+
+
+def normalize_arabic(text):
+	"""Arabic presentation-form glyphs -> ordinary letters (PDF-converted text)."""
+	return _normalize_arabic(text)

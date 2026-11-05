@@ -3919,6 +3919,7 @@
 		const lines = working.split("\n");
 		let tableBuf = [];
 		let textBuf = [];
+		let listBuf = [];
 
 		const flushText = () => {
 			if (textBuf.length) render_text_segment($container, textBuf.join("\n"));
@@ -3928,20 +3929,32 @@
 			if (tableBuf.length) render_table($container, tableBuf);
 			tableBuf = [];
 		};
+		const flushList = () => {
+			if (listBuf.length) render_list($container, listBuf);
+			listBuf = [];
+		};
 
 		lines.forEach((line) => {
 			const t = line.trim();
 			const isTableLine = t.startsWith("|") && t.indexOf("|", 1) !== -1;
+			const listItem = LIST_ITEM_RX.exec(t);
 			if (isTableLine) {
 				flushText();
+				flushList();
 				tableBuf.push(t);
+			} else if (listItem) {
+				flushText();
+				flushTable();
+				listBuf.push(listItem[1]);
 			} else {
 				flushTable();
+				flushList();
 				textBuf.push(line);
 			}
 		});
 		flushText();
 		flushTable();
+		flushList();
 
 		if (chart) render_chart($container, chart.json);
 
@@ -3984,7 +3997,11 @@
 		const $status = $('<span class="kashef-chat-doc-card-status"></span>');
 		$row.append($icon, $main, $status);
 
-		$row.on("click", () => open_approval_detail(doctype, docname, { from: "chat" }));
+		// Doctypes declared through the kashef_chat_open_in_desk hook open their
+		// real Desk form; the generic viewer would offer Save/Submit and show
+		// header fields only.
+		const open_in_desk = ((state.settings && state.settings.open_in_desk_doctypes) || []).includes(doctype);
+		$row.on("click", () => (open_in_desk ? frappe.set_route("Form", doctype, docname) : open_approval_detail(doctype, docname, { from: "chat" })));
 
 		frappe
 			.call({ method: "kashef_chat.api.approvals.get_document_summary", args: { doctype, docname } })
@@ -4024,6 +4041,28 @@
 	}
 
 	const BOLD_RX = /\*\*([^*]+?)\*\*/g;
+
+	// "- item", "* item" or "• item" (not "**bold**"). Tools and replies use
+	// simple lists; shown as plain text the dash landed oddly in RTL replies.
+	const LIST_ITEM_RX = /^(?:[-•]|\*(?!\*))\s+(.+)$/;
+
+	// Direction per item from its own text (an Arabic item is rtl even when it
+	// starts with a Latin document name), as an HTML attribute -- rtlcss flips
+	// CSS direction, not attributes.
+	function render_list($container, items) {
+		const has_rtl = (text) => [...text].some((ch) => {
+			const cp = ch.codePointAt(0);
+			return cp >= RTL_RANGE[0] && cp <= RTL_RANGE[1];
+		});
+		const dir = items.some(has_rtl) ? "rtl" : "ltr";
+		const $ul = $('<ul class="kashef-chat-list"></ul>').attr("dir", dir);
+		items.forEach((item) => {
+			const $li = $("<li></li>").attr("dir", has_rtl(item) ? "rtl" : dir);
+			render_text_with_links($li, item);
+			$ul.append($li);
+		});
+		$container.append($ul);
+	}
 
 	function render_text_with_links($parent, text) {
 		if (!text) return;

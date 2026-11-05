@@ -112,6 +112,19 @@ def _get_doc(doctype, docname):
 	return doc
 
 
+def open_in_desk_doctypes():
+	"""Doctypes other apps declared through the `kashef_chat_open_in_desk` hook:
+	chat references to them open the real Desk form, and this viewer offers no
+	actions on them (e.g. a document whose completion needs its own review
+	steps, which the generic Save/Submit here would bypass)."""
+	return list(dict.fromkeys(frappe.get_hooks("kashef_chat_open_in_desk") or []))
+
+
+def _check_viewer_action(doctype):
+	if doctype in open_in_desk_doctypes():
+		frappe.throw(_("Open this document in Desk to change it"), frappe.PermissionError)
+
+
 def _extract_geolocation_point(value):
 	"""Frappe's Geolocation field stores a GeoJSON FeatureCollection; pulls
 	out the first Point feature's coordinates, or None if the value isn't
@@ -301,6 +314,8 @@ def get_document_actions(doctype, docname):
 	transitions available at all."""
 	_check_access()
 	doc = _get_doc(doctype, docname)
+	if doctype in open_in_desk_doctypes():
+		return {"has_workflow": False, "transitions": [], "docstatus_actions": [], "open_in_desk": True}
 
 	workflow_name = get_workflow_name(doctype)
 	if workflow_name:
@@ -336,6 +351,7 @@ def _guarded_mutation(doctype, docname, fn, action_label):
 @frappe.whitelist()
 def apply_action(doctype, docname, action):
 	_check_access()
+	_check_viewer_action(doctype)
 	doc = _get_doc(doctype, docname)
 
 	# Tells notifications.on_workflow_document_saved (a "*" doc_events hook
@@ -374,6 +390,7 @@ def apply_action(doctype, docname, action):
 @frappe.whitelist()
 def save_document(doctype, docname):
 	_check_access()
+	_check_viewer_action(doctype)
 
 	def _do(doc):
 		doc.check_permission("write")
@@ -386,6 +403,7 @@ def save_document(doctype, docname):
 @frappe.whitelist()
 def submit_document(doctype, docname):
 	_check_access()
+	_check_viewer_action(doctype)
 
 	def _do(doc):
 		doc.check_permission("submit")
@@ -398,6 +416,7 @@ def submit_document(doctype, docname):
 @frappe.whitelist()
 def cancel_document(doctype, docname):
 	_check_access()
+	_check_viewer_action(doctype)
 
 	def _do(doc):
 		doc.check_permission("cancel")
@@ -410,6 +429,7 @@ def cancel_document(doctype, docname):
 @frappe.whitelist()
 def amend_document(doctype, docname):
 	_check_access()
+	_check_viewer_action(doctype)
 
 	def _do(doc):
 		doc.check_permission("amend")

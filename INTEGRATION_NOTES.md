@@ -452,7 +452,7 @@ whatever Arabic voice (if any) the client has.
 
 Verified two things directly before touching any code again, since the
 first fix visibly hadn't worked: (1) fetched the actual live bundle over
-HTTPS (`https://poc.kcsc.com.jo/assets/kashef_chat/dist/js/kashef_chat.
+HTTPS (`https://<site>/assets/kashef_chat/dist/js/kashef_chat.
 bundle.<hash>.js`) and confirmed it was byte-identical to the local build
 -- not a stale cache/CDN issue, the previous fix genuinely was what the
 browser was running; (2) pulled the deployed function body itself
@@ -765,7 +765,7 @@ app is a floating widget with no Workspace page, so there was never one to
 export. The only fixture-worthy record is the `Dashboard Chart Source`
 "Kashef Chat Chart" already declared in `hooks.py`'s `fixtures` list and
 already present at `fixtures/dashboard_chart_source.json` -- re-ran `bench
---site poc.kcsc.com.jo export-fixtures --app kashef_chat` and confirmed a
+--site <site> export-fixtures --app kashef_chat` and confirmed a
 byte-for-byte no-op diff, so it was already accurate.
 
 **`Kashef Chat Settings` deliberately has no fixture at all**, not just no
@@ -2016,8 +2016,8 @@ comes back empty -- which also naturally excludes documents already in a
 terminal/approved state with nothing left to do, not just genuinely stale
 rows.
 
-Honest caveat: every real user on this site (`Administrator`, `msiam`,
-`yghoul`) currently holds System Manager plus nearly every business role,
+Honest caveat: every real user on this site (Administrator and two named
+users) currently holds System Manager plus nearly every business role,
 and this site has zero conditional (`condition`-bearing) Workflow
 Transitions -- so there's currently no real row on this site that the new
 filter actually removes; verified all 25 Open rows pass through unchanged
@@ -3079,7 +3079,7 @@ worth recording rather than silently fixing.
    per-row here" pattern, just inverted to "deny broadly, no per-row
    exception" for a doctype nothing should be writing to anymore.
 
-   `bench --site poc.kcsc.com.jo migrate` was run (a DocType JSON changed)
+   `bench --site <site> migrate` was run (a DocType JSON changed)
    and the resulting `DocPerm` rows were checked directly: `All` now shows
    `create=0, write=0, delete=0, read=1`, `System Manager` unchanged.
    Verified with a historical row inserted the way an old, pre-lockdown
@@ -3136,7 +3136,7 @@ Fix 3's functional delete check repeated for both doctypes it named.
 
 ## Bug fix: attachment silently lost on "Edit and resend"
 
-Reported live on `poc.kcsc.com.jo`: sending a message with an image
+Reported live on the POC site: sending a message with an image
 attached worked correctly, but editing that same message's text (via the
 pencil action) and resending it dropped the attachment entirely -- not
 just visually (the chip disappeared from the bubble), but from the
@@ -3234,7 +3234,7 @@ uploaded test File were deleted afterward and confirmed gone.
 
 ## Bug fix: table card headers rendered as vertically-stacked characters (RTL/Arabic)
 
-Reported live on `poc.kcsc.com.jo`: asking for a sales report as a table
+Reported live on the POC site: asking for a sales report as a table
 with Arabic column headers rendered every header's letters stacked one
 per line -- unreadable -- while the data rows below were fine.
 
@@ -3320,7 +3320,7 @@ browser access this environment doesn't.
 
 ## Bug fix: table data shifted one column from its header -- the hypothesis didn't survive investigation
 
-Reported live on `poc.kcsc.com.jo`: asking for a 2026 material-sales table
+Reported live on the POC site: asking for a 2026 material-sales table
 came back with every value shifted one column right of its header --
 a currency code under "Company", a company name under "Invoiced Amount",
 the actual amount under "Delivered", and "Currency" left blank. The
@@ -3675,3 +3675,291 @@ for the real post-attach layout too):
   `redraw_chart`/`fit_chart_wrap`'s function bodies are unchanged by the
   pie-specific fix. Still needs an actual live pie chart with long labels
   on a real Desk (both LTR and RTL) before considering this closed.
+
+## v0.4: chat attachments are read on the server, plus a dedicated File Reading Provider
+
+Reported symptoms, all on poc with real supplier documents: a scanned
+Arabic PDF (a scanned statement) got 4 tool calls and no answer; a
+PDF-to-Excel export (a PDF-to-Excel statement) came back truncated after 3 tool
+rounds, and the model kept asking "shall I continue?"; replies ended in
+"please wait…" with nothing after it.
+
+### Root cause -- the model was left to read files itself through FAC
+
+Before this change, `_build_llm_user_message` gave the model only a
+`file_url` for any non-image attachment, and RULE 0.5 told it to call
+`extract_file_content`. On this bench that path fails in several ways:
+
+- FAC's OCR fallback for scanned PDFs is `tesseract`, which isn't
+  installed (and is set to language `en`). PaddleOCR is absent and Ollama
+  isn't running, so scanned pages had no working reader.
+- FAC refuses private files that aren't attached to a document unless the
+  user is a System Manager. To get around that, the model **set a private
+  file's `is_private` to 0**. This left 4 public `File` records for
+  the scanned statement's public URL on poc. While probing, it also created a junk
+  `Note` titled "temp".
+- The xlsx was padded to 16,384 columns: 13 real columns plus 12,276
+  exact copies. The text went over FAC's cap and was cut off.
+- Every file took 4–8 tool round trips, each one a full LLM call.
+
+### Fix -- `kashef_chat/utils/file_reader.py`
+
+`chat._build_llm_user_message` now calls
+`file_reader.read_attachments(attachments, reader_row)`, which reads each
+attachment on the server and puts the content straight into the user
+message (`<file_content>` blocks plus `READING_GUIDE`). The model gets the
+content with zero tool calls. The full per-type table, limits and cache
+keys are in `CLAUDE.md` ("Attachments: server-side reading"). The
+decisions behind them:
+
+- **Permission first.** `_get_readable_file` requires
+  `File.has_permission("read")` for the acting user. `validate_attachment`
+  only checks that the record exists, so without this a user could pass
+  someone else's `/private/files/...` URL and have the server read it into
+  their chat.
+- **PDF:** PyMuPDF text layer per page. A page with fewer than 40 chars, or
+  one that is more than 50% image with 400 chars or fewer (a scan with only
+  a printed header or stamp in its text layer), is rendered at 200 dpi
+  grayscale and treated as an image.
+- **Images and scanned pages go through a separate vision pass**
+  (`_transcribe_units`): one request per page, run in parallel (6 workers),
+  with only `TRANSCRIBE_PROMPT` (no system prompt, no tools). When all pages
+  went into the main agent turn next to the ~12k-token prompt and the tool
+  list, gpt-5-mini skipped and misaligned whole rows. Tall pages
+  (height/width > 1.25) are split into overlapping top/bottom halves,
+  because providers downscale images (OpenAI to ~768 px on the short side)
+  and handwriting needs the detail. If a unit fails, its images are attached
+  to the main turn instead, so the pass can only add content. Transcripts
+  are cached in Redis for 7 days by provider, model and image hash.
+- **Spreadsheets:** openpyxl `read_only` for xlsx (3 s vs 24 s with pandas
+  on the padded sheet). Then `_rows_to_text` drops empty rows and columns
+  and **exact-duplicate columns**, trims `00:00:00` from dates, and
+  NFKC-normalises Arabic presentation forms.
+- **Follow-ups keep the file.** Persisted messages only keep the
+  `file_url`, so `_wire_to_llm_history` re-reads the most recent
+  attachment-bearing user message. Without this, "what's the total on page
+  2?" or a regenerate would reach the model with the file gone. Text
+  results are cached by file hash, so a re-read takes ~0.01 s.
+- **Browser:** `send_current_message` now reads base64 only when the upload
+  failed. Before this, every image was sent twice.
+- **Prompt:** RULE 0.5 was rewritten (no re-reading with tools, never change
+  `is_private`, no "please wait" replies). The stored prompt only changes on
+  migrate if it is empty, so patch `v0_4.update_file_handling_rule` swaps
+  the block **only when it still byte-matches the old default**. Admin edits
+  are left alone. Rules that must hold even on a customised prompt live in
+  code (`READING_GUIDE`, appended to every message that carries file
+  content).
+
+### Which model reads files -- `Kashef Chat Settings.file_reading_provider`
+
+New Data field: the `provider_name` of a row in the Providers table. When
+it is empty, or that row is disabled, the chat's own provider reads files.
+`validate()` rejects names that don't exist. The code reads it with
+`self.get()`, so sites that haven't migrated yet don't break.
+
+Benchmark on the handwritten statement (page 1 has 19 rows; 3 runs × 2
+pages per model), share of cells read correctly:
+
+| Model | invoice no. | date | amount | sec/page |
+|---|---|---|---|---|
+| gpt-4.1-mini | 89% | 73% | 40% | ~6 |
+| gpt-4.1 | 92% | 41% | 30% | ~5 |
+| gpt-5-mini | 88% | 23% | 40% | ~31 |
+| gpt-5 | — | — | — | ~35–94 (no better) |
+
+No OpenAI model reads the handwritten amounts reliably. That is a model
+limit, not something the pipeline can fix. Printed and digital documents
+are fine. For handwriting, add an Anthropic row and set it as the File
+Reading Provider. poc currently uses an `OpenAI File Reader` row
+(gpt-4.1-mini) while gpt-5-mini stays the chat model.
+
+### Known limits (checked 2026-11-04)
+
+- **Allowed extensions gate the reader.** `validate_attachment` uses
+  `Kashef Chat Permissions.allowed_attachment_types`, which is
+  `pdf,png,jpg,jpeg,xlsx` on poc (the default). docx, csv, xls, ods, txt and
+  HEIC uploads are rejected before `file_reader` runs. An admin has to add
+  those extensions to use their readers.
+- **`.ods` and HEIC needed two more packages.** Before 2026-11-04,
+  `odfpy` and `pillow-heif` weren't installed, so these files came back as
+  "could not parse". They are now pinned in `pyproject.toml`
+  (`odfpy==1.4.1`, `pillow-heif==1.8.1`) and installed in this bench's
+  env. Checked by running `_read_spreadsheet` on a generated Arabic .ods
+  (rows came back clean) and `_load_image` on a generated HEIF (opened as
+  RGB). Both libraries are imported when a file is read, so no restart was
+  needed. Every other library (PyMuPDF, openpyxl, python-docx, Pillow,
+  pandas, xlrd) comes in through frappe / frappe_assistant_core, not this
+  app's `pyproject.toml`.
+- `.doc` (binary Word) has no converter on the server.
+- Mixed PDFs list text-layer pages before scanned ones. Each part is
+  labelled with its page number, but they aren't interleaved.
+- The main turn's generation is now the bottleneck: ~98 s for the full xlsx
+  reply, almost all of it gpt-5-mini writing the table. Next step: an
+  optional `reasoning_effort`, or a faster chat model.
+
+### Verification
+
+On the POC site through `bench console` (2026-10-28):
+
+- the scanned statement (PDF) (3 scanned pages): 0 tool calls. The read took 7.5 s with
+  gpt-4.1-mini as reader (~30 s with gpt-5-mini) and ~1 s from cache.
+- the PDF-to-Excel statement: 0 tool calls, 2.9 s read, all 76 rows complete.
+
+Re-checked 2026-11-04: the v0_4 patch is in `Patch Log`, the stored prompt
+has the new RULE 0.5, and File Reading Provider is `OpenAI File Reader`.
+The File records the model had made public, and its junk Note, were left on
+the POC site for the owner to remove.
+
+## Public APIs for other apps (statement reconciliation)
+
+`kashef_reconciliation` (a separate app that depends on this one) reads
+supplier statements with structured output and registers its own FAC tools.
+It needed three things from kashef_chat. All three are additive: the chat
+never passes the new arguments, so its behaviour is unchanged.
+
+### `utils/file_reader.py`: a small public API
+
+The reader's helpers were private. A "public API" block at the end of the
+file now wraps them without changing them:
+
+- `get_readable_file(file_url, user=None)`: the same permission-checked lookup
+  as the chat (`_get_readable_file`), with an explicit `user`. The chat calls
+  it without `user`, so `File.has_permission("read")` still checks the session
+  user.
+- `read_file_bytes`, `file_extension`, `load_image`, `image_to_jpeg`,
+  `read_sheet_rows`, `cell_text`, `normalize_arabic`: thin wrappers.
+- `render_pdf_pages(content)`: new. Renders every page as an image, whatever
+  its text layer, for callers that read all pages with a vision model. The
+  chat's own `_read_pdf` (text layer first) is untouched.
+- The pandas branch of `_read_spreadsheet` moved into `_read_pandas_rows` so
+  both paths share it. Same call, same output.
+
+Verified: `_read_bytes` from before and after this change gave byte-identical
+results on four real POC uploads (two spreadsheets, a scanned PDF and a photo),
+and a live chat with a spreadsheet attachment answered as before, with no tool
+call.
+
+### `llm/*`: optional `response_schema`, `max_tokens`, client `timeout`
+
+- `BaseProvider.send(..., response_schema=None, max_tokens=None)`.
+  - OpenAI: `response_format={"type": "json_schema", "strict": True}`.
+  - Anthropic: has no response_format, so a single forced tool call whose
+    `input_schema` is the schema gives the same guarantee.
+  - Both set `temperature=0` for schema calls only, and return the object as
+    `"parsed"`.
+- `get_provider(row, model=None, timeout=None)`. `model` overrides the row's
+  model on the same credentials, so a second reader can use another model of
+  the same account without a new Providers row. `timeout` is passed to the SDK
+  client. With `None` the SDK default (~600 s) still applies, as before.
+  Background callers should set one, because gunicorn kills a request at 120 s.
+- Every reply now has `"truncated"` (`finish_reason == "length"` /
+  `stop_reason == "max_tokens"`). For chat calls it's only information. With a
+  `response_schema` it raises `LLMOutputTruncated`, because a cut-off JSON
+  object can't be parsed or trusted.
+
+Verified: the chat passes none of the new arguments, so its calls are
+unchanged. The reconciliation app's structured page readings (OpenAI
+json_schema) and its second reader (a model override on the same Providers row)
+ran on the POC site.
+
+### `kashef_chat_on_turn_saved`: which conversation is a tool running in?
+
+FAC tools run inside the chat request but can't tell which conversation
+called them. `_run_agent_turn` now sets
+`frappe.local.kashef_chat_turn = {"session", "turn_id"}` for the duration of
+`agent.run`. On a brand-new chat `session` is still `None`, because the Note
+is only created after the agent replies. So once the Note is saved, every
+`kashef_chat_on_turn_saved` hook is called with
+`(session_name=..., turn_id=...)`, and an app can fill the session in on
+records it created during that turn. A failing hook is logged and never
+breaks the reply.
+
+This is the only change to the turn, and it has no reconciliation-specific
+branch. The AICHAT_V1 Note format is unchanged. The mobile app calls FAC over
+MCP and never goes through this code, so on mobile `kashef_chat_turn` is
+absent and apps fall back to their own matching.
+
+Verified on the POC site: tools called on a brand-new chat stored the turn id,
+and the hook then filled in the chat session on the reconciliation they
+created.
+
+### `kashef_chat_open_in_desk`: per-doctype "open the real form"
+
+Some documents can't be handled safely in the generic Document Viewer. For
+example, a Kashef Reconciliation can be completed only after its own review
+steps, but the viewer offered Save Draft + Submit while 22 rows were pending,
+showed header fields only, and repeated the title behind two back arrows. An
+app lists such doctypes in a hook:
+
+```python
+kashef_chat_open_in_desk = ["Kashef Reconciliation", "Kashef Statement"]
+```
+
+- `get_settings` passes the list to the chat. A chat reference to one of these
+  doctypes calls `frappe.set_route("Form", …)` instead of opening the viewer.
+- `get_document_actions` returns no actions for them (`open_in_desk: true`).
+  `apply_action` / `save_document` / `submit_document` / `cancel_document` /
+  `amend_document` refuse them, so the viewer can't be used to get around the
+  form.
+
+The hook is generic: kashef_chat names no doctype. Verified on poc: the list
+reaches `get_settings`, the actions come back empty, and Save and Submit are
+refused.
+
+### Verbatim display blocks from tools
+
+A tool may return `{"display_block": {"id", "markdown"}}` next to its result.
+During an in-process chat turn, `_run_agent_turn` sets
+`frappe.flags.kashef_chat_display_blocks` and calls `agent.run(...,
+display_blocks=True)`. Then:
+
+1. `agent._execute_and_truncate` takes the block out of the result
+   (`utils/display_blocks.extract`). The model sees only `display_block_id`, so
+   there's nothing for it to retype.
+2. The model writes `<kashef_block id="…"/>` where the block goes.
+   `display_blocks.apply` replaces it with the exact markdown before the reply is
+   saved or returned. A block the reply didn't reference is appended; an
+   unknown id is dropped.
+3. Without the flag (MCP clients, the mobile app), tools don't send blocks and
+   nothing is substituted.
+
+Why: in a live test, gpt-5-mini kept the tables it was told to paste but
+changed Arabic words in them («المستند» → «المسبق»). With blocks, the saved
+reply matched the tool's markdown byte for byte (poc, 2026-11-05).
+
+### Chat text survives the Note sanitizer (`history/safe_text.py`)
+
+`Note.content` is a Text Editor field, so every save runs `sanitize_html` over
+the whole AICHAT_V1 content. That had three effects:
+- it stripped `<open_document …/>` (cards vanished from History; no saved
+  assistant message on poc had one);
+- it stripped `<chart>` tags;
+- it escaped text: "1 < 2" came back as "1 &lt; 2", and a URL's "&" as "&amp;".
+
+Now `notes_store.create_or_update`:
+1. Sanitizes each message's text as before (a `<script>` is still stripped),
+   after setting aside a strict `<open_document doctype docname/>` and
+   `<chart>…</chart>` blocks. It then undoes the escaping, so a plain "<" stays
+   a "<".
+2. Writes the JSON payload with `<`, `>`, `&` as `\u003c`, `\u003e`, `\u0026`.
+   Those are standard JSON escapes and decode to the same strings in Python and
+   in the mobile app's Dart. Frappe's sanitizer then finds nothing to change: on
+   poc the stored payload came back byte-identical, and a reopened reply was
+   identical to the live one (table, card, chart, "<" and "&").
+
+`parse_content` un-escapes the texts of payloads written before this change
+(recognised by a raw "&"), so older chats read correctly too. The AICHAT_V1
+keys and markers are unchanged.
+
+### Simple lists
+
+Lines starting with `- `, `* ` or `• ` render as `<ul>`. Each item's direction is
+set from its own text as a `dir` attribute (an Arabic item is rtl even if it
+starts with a Latin document name). Shown as plain text, the dash landed oddly
+in RTL replies.
+
+Verified: the built bundle contains the list renderer, and a live Arabic reply
+produced the list lines it renders. There's no browser on the server, so the
+visual check still needs a person.
+
+Tests: `kashef_chat/tests/test_display_blocks.py` (no site needed): display blocks, safe_text and the payload round trip.

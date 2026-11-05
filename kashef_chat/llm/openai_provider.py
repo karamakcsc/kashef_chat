@@ -2,7 +2,7 @@ import json
 
 import frappe
 
-from kashef_chat.llm.base import BaseProvider
+from kashef_chat.llm.base import BaseProvider, LLMOutputTruncated
 
 try:
 	import openai
@@ -11,11 +11,13 @@ except ImportError:
 
 
 class OpenAIProvider(BaseProvider):
-	def send(self, messages, system_prompt="", tools=None):
+	def send(self, messages, system_prompt="", tools=None, response_schema=None, max_tokens=None):
 		if not openai:
 			frappe.throw("The 'openai' python package is not installed in this bench's environment")
+		if tools and response_schema:
+			frappe.throw("tools and response_schema can't be combined")
 
-		client = openai.OpenAI(api_key=self.api_key, base_url=self.base_url or None)
+		client = openai.OpenAI(**self.client_kwargs())
 
 		kwargs = {
 			"model": self.model,
@@ -23,9 +25,23 @@ class OpenAIProvider(BaseProvider):
 		}
 		if tools:
 			kwargs["tools"] = [self._to_openai_tool(tool) for tool in tools]
+		if max_tokens:
+			kwargs["max_completion_tokens"] = max_tokens
+		if response_schema:
+			# Extraction wants the same reading every time.
+			kwargs["temperature"] = 0
+			kwargs["response_format"] = {
+				"type": "json_schema",
+				"json_schema": {"name": "structured_output", "strict": True, "schema": response_schema},
+			}
 
 		response = client.chat.completions.create(**kwargs)
-		return self._from_openai_response(response)
+		result = self._from_openai_response(response)
+		if response_schema:
+			if result["truncated"]:
+				raise LLMOutputTruncated(f"{self.model} stopped at the output token cap")
+			result["parsed"] = json.loads(result["content"] or "{}")
+		return result
 
 	@staticmethod
 	def _to_openai_tool(tool):
@@ -103,4 +119,5 @@ class OpenAIProvider(BaseProvider):
 			"content": message.content or "",
 			"tool_calls": tool_calls,
 			"tokens_used": usage.total_tokens if usage else None,
+			"truncated": response.choices[0].finish_reason == "length",
 		}

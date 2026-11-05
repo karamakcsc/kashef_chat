@@ -12,6 +12,8 @@ import json
 import frappe
 from frappe import _
 
+from kashef_chat.history import safe_text
+
 TITLE_PREFIX = "AI Chat — "
 TITLE_TRUNCATE_LEN = 60
 START_MARKER = "<!-- AICHAT_V1 -->"
@@ -37,7 +39,9 @@ def attachment_to_wire(name, mime, url, is_private):
 
 
 def build_content(messages):
-	payload = json.dumps({"v": 2, "messages": messages}, ensure_ascii=False)
+	# <, > and & as JSON unicode escapes: the Note's sanitizer then leaves the
+	# payload byte-identical (see history/safe_text.py). Same decoded strings.
+	payload = safe_text.escape_payload(json.dumps({"v": 2, "messages": messages}, ensure_ascii=False))
 	return f"{START_MARKER}\n{payload}\n{END_MARKER}"
 
 
@@ -48,13 +52,26 @@ def parse_content(raw):
 	if start != -1 and end != -1:
 		snippet = raw[start + len(START_MARKER) : end].strip()
 		try:
-			return json.loads(snippet)
+			return _unescape_legacy(json.loads(snippet), snippet)
 		except (ValueError, TypeError):
 			pass
 	try:
-		return json.loads(raw)
+		return _unescape_legacy(json.loads(raw), raw)
 	except (ValueError, TypeError):
 		return None
+
+
+def _unescape_legacy(parsed, payload):
+	"""Notes saved before escape_payload (by this app or the mobile app) went
+	through the sanitizer, which left "&lt;" / "&amp;" in their texts."""
+	if not isinstance(parsed, dict) or not safe_text.is_legacy(payload):
+		return parsed
+	import html
+
+	for message in parsed.get("messages") or []:
+		if isinstance(message.get("t"), str):
+			message["t"] = html.unescape(message["t"])
+	return parsed
 
 
 def create_or_update(note_name, messages, first_user_message=None):
@@ -65,19 +82,26 @@ def create_or_update(note_name, messages, first_user_message=None):
 	whenever note_name is truthy, so this repeats that same check internally
 	only as defense-in-depth against a future caller that might skip it, not
 	because any existing call site currently relies on skipping it."""
-	content = build_content(messages)
+	# Each text is sanitized here, keeping document cards and charts, and the
+	# payload is escaped so Frappe's own sanitizer on save changes nothing
+	# (history/safe_text.py).
+	from frappe.utils.html_utils import sanitize_html
+
+	clean = [
+		dict(m, t=safe_text.clean(m.get("t") or "", sanitize_html)) if m.get("t") else m for m in messages
+	]
+	content = build_content(clean)
 
 	if note_name:
 		note = _get_owned_note(note_name, frappe.session.user)
 		note.content = content
 		note.save(ignore_permissions=True)
-		return note.name
-
-	note = frappe.new_doc("Note")
-	note.title = build_title(first_user_message)
-	note.content = content
-	note.public = 0
-	note.insert(ignore_permissions=True)
+	else:
+		note = frappe.new_doc("Note")
+		note.title = build_title(first_user_message)
+		note.content = content
+		note.public = 0
+		note.insert(ignore_permissions=True)
 	return note.name
 
 

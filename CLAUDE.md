@@ -7,7 +7,8 @@ Frappe Assistant Core (FAC), called in-process and bounded by the acting
 user's own permissions. Also ships Collaborate (rooms/DMs/department
 requests) and a Pending Approvals inbox.
 
-`README.md` is the feature overview. `INTEGRATION_NOTES.md` is the design log:
+`README.md` is the feature overview. `INTEGRATION_NOTES.md` is the design log
+(latest section: v0.4 server-side attachment reading):
 every non-trivial change has a section there explaining *why*. Read the
 relevant section before changing a feature, and add one for new work.
 
@@ -22,13 +23,27 @@ relevant section before changing a feature, and add one for new work.
 | `kashef_chat/utils/file_reader.py` | **Server-side attachment reading** (see below) |
 | `kashef_chat/utils/attachments.py` | `validate_attachment` — attachment rules (allowed/size/extension) |
 | `kashef_chat/history/notes_store.py` | Note wire format (`{r, t, ts, at}`; attachments `{n, m, u, p}`) |
+| `kashef_chat/history/safe_text.py` | Text cleaning + JSON escaping so the Note's sanitizer leaves chat text, cards and charts intact |
+| `kashef_chat/utils/display_blocks.py` | Verbatim tool output: `extract` (from tool results) and `apply` (placeholders → exact markdown) |
+| `kashef_chat/tests/` | Unit tests that need no site: `../../env/bin/python -m unittest kashef_chat.tests.test_display_blocks` |
 | `kashef_chat/default_system_prompt.py` | Default prompt (seeded into the DB, see "System prompt") |
 | `kashef_chat/collaborate/`, `api/collaborate.py` | Rooms, permissions, department requests |
 | `kashef_chat/approvals/`, `api/approvals.py` | Pending Approvals / Document Viewer |
-| `kashef_chat/public/js/kashef_chat.bundle.js` | The whole Desk UI (single bundle) |
+| `kashef_chat/api/export.py` | Chat tables to PDF / Excel / email (`export_table_pdf`, `export_table_excel`, `send_table_email`) |
+| `kashef_chat/api/voice.py` | Voice: `transcribe_audio` (Whisper), `text_to_speech`; key = `Kashef Chat Settings.whisper_api_key` |
+| `kashef_chat/api/dashboard_chart_source.py` | `get_saved_chart_data` for charts pinned from chat to Desk dashboards |
+| `kashef_chat/setup/seed_defaults.py` | `after_migrate` hook that seeds the system prompt |
+| `kashef_chat/public/js/kashef_chat.bundle.js` | The whole Desk UI (single bundle); styles in `public/scss/kashef_chat.bundle.scss` |
 | `kashef_chat/patches/` | Migrations (`patches.txt`, `[post_model_sync]`) |
 
-## Commands (run from `/home/erpadmin/frappe-bench`)
+Other apps build on kashef_chat (e.g. `kashef_reconciliation`). They rely on
+the public block at the end of `utils/file_reader.py`, the optional
+`response_schema` / `timeout` / model override in `llm/*`, and the
+`frappe.local.kashef_chat_turn` + `kashef_chat_on_turn_saved` hook in
+`api/chat.py`, the `kashef_chat_open_in_desk` hook, and display blocks. Keep
+those backward compatible; see INTEGRATION_NOTES ("Public APIs for other apps").
+
+## Commands (run from the bench root)
 
 ```bash
 bench build --app kashef_chat                 # after any JS/SCSS change
@@ -58,8 +73,24 @@ ps -eo pid,cmd | grep "[b]ench_helper frappe worker"       # workers: kill these
 
 - Python uses tabs. Comments explain *why*, often citing the real incident or
   measurement behind a decision. Keep that style.
-- No unit test suite. Verify against a real site (poc.kcsc.com.jo) using the
-  console, and say so in INTEGRATION_NOTES.
+- Unit tests live in `kashef_chat/tests/` (pure, no site). Behaviour that needs
+  a site is verified on the POC site through the console. Say how it was
+  verified in INTEGRATION_NOTES.
+- **`Note.content` is sanitized on every save** (Text Editor → `sanitize_html`).
+  Never write chat text to a Note except through `notes_store.create_or_update`,
+  which keeps `<open_document/>` / `<chart>` and escapes the JSON payload
+  (`history/safe_text.py`). Otherwise tags are stripped and `<`/`&` come back as
+  entities.
+- **Tools that must be shown verbatim** return `{"display_block": {id, markdown}}`
+  when `frappe.flags.kashef_chat_display_blocks` is set. The model writes
+  `<kashef_block id="…"/>` and `agent.py` substitutes the markdown before the
+  reply is saved. Without the flag (MCP, mobile), return plain markdown.
+- **Documents that need their own form** (review steps, guarded Submit): list
+  the doctype in the `kashef_chat_open_in_desk` hook, never as a doctype name in
+  kashef_chat. Chat references then open the Desk form, and the Document Viewer
+  offers no actions on them.
+- Keep kashef_chat generic: no code branch for a specific app or doctype. Use a
+  hook.
 - Never widen what a user can reach: every server-side read of a doc or file
   must check that user's own permission (see `_get_readable_file`).
 
@@ -162,12 +193,12 @@ text plus the image.
 ### Which model reads files
 
 `Kashef Chat Settings.file_reading_provider` (Data) holds the
-`provider_name` of a row in the Providers table. When it is empty, the chat's
-own provider reads files. `get_file_reading_provider_row(chat_row)` resolves the
+`provider_name` of a row in the Providers table. When it is empty, or that row
+is disabled (`is_enabled = 0`), the chat's own provider reads files. `get_file_reading_provider_row(chat_row)` resolves the
 row, and `validate()` rejects unknown names. The field is read with `self.get(…)`
 so sites that haven't migrated yet don't break.
 
-Benchmark: a handwritten Arabic supplier statement (`sample 4.pdf`, page 1 has
+Benchmark: a handwritten Arabic supplier statement (the scanned statement (PDF), page 1 has
 19 rows), 3 runs × 2 pages per model:
 
 | Model | invoice no. | date | amount | sec/page |
@@ -188,8 +219,10 @@ as File Reading Provider). Printed and digital documents are not affected.
   user could pass someone else's `/private/files/...` URL.
 - **History:** `_wire_to_llm_history` re-reads the **most recent** user message
   that has attachments, so follow-ups and regenerate still see the file. Older
-  attachments stay text-only. Text results are cached by
-  `sha256(file bytes)` (`kashef_chat:file_text:*`), so re-reads are about 0.01 s.
+  attachments stay text-only. Text results are cached for 7 days by
+  extension + `sha256(file bytes)` (`kashef_chat:file_text:v<TRANSCRIBE_CACHE_VERSION>:*`),
+  so re-reads are about 0.01 s. Bumping `TRANSCRIBE_CACHE_VERSION` invalidates
+  this cache too. Results that contain image units or an error are not cached here.
 - **Frontend:** the browser reads base64 **only if the upload failed**
   (`send_current_message`). Previously every image was sent twice.
 - **Limits:** `MAX_PDF_PAGES = 15`, `MAX_IMAGES_PER_MESSAGE = 30`,
@@ -205,9 +238,21 @@ as File Reading Provider). Printed and digital documents are not affected.
 
 | | Before | After |
 |---|---|---|
-| `sample 4.pdf` (3 scanned pages) | 4 tool calls, no result | 0 tools; 7.5 s read with gpt-4.1-mini (~30 s with gpt-5-mini); cached 1 s |
-| `sample 3.xlsx` (76×13, padded to 16,384 cols) | truncated, 3 tool rounds | 0 tools; 2.9 s read; 76 rows complete |
+| the scanned statement (PDF) (3 scanned pages) | 4 tool calls, no result | 0 tools; 7.5 s read with gpt-4.1-mini (~30 s with gpt-5-mini); cached 1 s |
+| the PDF-to-Excel statement (76×13, padded to 16,384 cols) | truncated, 3 tool rounds | 0 tools; 2.9 s read; 76 rows complete |
 | Full reply on the xlsx | — | ~98 s, almost all of it gpt-5-mini generating the table |
+
+### Known limits on this bench (checked 2026-11-04)
+
+- **Allowed extensions come first.** `validate_attachment` checks
+  `Kashef Chat Permissions.allowed_attachment_types`, which is
+  `pdf,png,jpg,jpeg,xlsx` on poc. Until an admin adds them, docx, csv, xls,
+  ods, txt and HEIC are rejected before `file_reader` runs.
+- **Reader dependencies:** `odfpy` (.ods) and `pillow-heif` (HEIC) are declared
+  in `pyproject.toml` and were installed in this bench's env on 2026-11-04.
+  Before that, those files came back as "could not parse". The other readers'
+  libraries (PyMuPDF, openpyxl, python-docx, Pillow, pandas, xlrd) come from
+  frappe / frappe_assistant_core and are **not** declared here.
 
 ### Possible next steps
 
@@ -217,14 +262,16 @@ as File Reading Provider). Printed and digital documents are not affected.
   with its page number, but they are not interleaved.
 - `.doc` (binary Word) is unsupported because there is no converter on the server.
 
-## Deployment state (as of 2026-10-28)
+## Deployment
 
-- **poc.kcsc.com.jo:** migrated (patch applied, RULE 0.5 replaced).
-  - The Providers table has an `OpenAI File Reader` row (gpt-4.1-mini, same key)
-    set as File Reading Provider. gpt-5-mini remains the chat provider.
-- **Other sites:** need `bench --site <site> migrate` to get the
-  `file_reading_provider` field and the RULE 0.5 patch.
-- **Pending cleanup on poc** (left for the owner to decide):
-  - 4 `File` records for `/files/sample 4.pdf` that the model made public, plus
-    the duplicate copy in `public/files/`.
-  - A junk `Note` "temp" created by the model.
+Per site, after pulling this branch:
+
+1. `bench --site <site> migrate`: adds `file_reading_provider` and applies the
+   RULE 0.5 patch. It's skipped where the stored prompt was edited, by design.
+2. `bench build --app kashef_chat`, then restart web and workers (see Commands).
+3. Optional: add a Providers row for a stronger vision model and set it as File
+   Reading Provider. See the benchmark above before choosing an OpenAI model for
+   handwriting.
+
+On a site where kashef_chat was installed later, `migrate` seeds the current
+default prompt, so the RULE 0.5 patch has nothing to do there.

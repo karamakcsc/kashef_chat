@@ -19,7 +19,10 @@ chips (Desk line icons, no emoji) that prefill the composer, searchable
 conversation history, tool-calling via Frappe Assistant Core
 (bounded strictly by the acting user's own permissions), Stop-generating,
 per-message edit-and-resend/regenerate/copy/text-to-speech, voice input
-with transcription, rich reply rendering (tables/charts, auto-widening the
+with transcription, attachments read on the server (PDF text layer,
+scanned pages and photos through a per-page vision pass, Excel/CSV/Word
+cleaned into tables, so the model answers with no tool round trips and
+follow-ups still see the file), rich reply rendering (tables/charts, auto-widening the
 panel on its own whenever a table or bar/line chart is genuinely too
 cramped at the default width — never shrinking, never firing for plain
 text or a chart with nothing to fix — with export to
@@ -120,7 +123,8 @@ bench --site $YOUR_SITE migrate
 ```
 
 All Python dependencies (the `anthropic`/`openai` SDKs, `reportlab` +
-`arabic-reshaper` + `python-bidi` for PDF export) are declared in
+`arabic-reshaper` + `python-bidi` for PDF export, `odfpy` + `pillow-heif` for
+reading .ods and HEIC attachments) are declared in
 `pyproject.toml` and installed automatically as part of `bench get-app`/
 `bench setup requirements` — nothing needs to be `pip install`ed by hand.
 
@@ -139,6 +143,15 @@ Desk and:
    work — this is a separate key from the provider row above, since voice
    input/output always calls OpenAI directly regardless of which provider
    is handling the chat conversation itself.
+3. Optional: set **File Reading Provider** to the Provider Name of the row
+   that should read photos and scanned PDF pages. Leave it empty to use the
+   chat's own provider. Handwriting accuracy depends almost entirely on this
+   model: no OpenAI model read handwritten Arabic amounts reliably in our
+   tests, so use a Claude row for that.
+
+To let users attach more than the default `pdf,png,jpg,jpeg,xlsx`, add the
+extensions in **Kashef Chat Permissions → Allowed Attachment Types**. The
+server can also read docx, csv/tsv, xls, ods, HEIC and txt/md/json.
 
 Everything else (`Enable Chat`, `Max Agent Iterations`, the default system
 prompt) is already set to sensible defaults by the doctype schema itself

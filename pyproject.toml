@@ -22,6 +22,17 @@ dependencies = [
     # Arabic text shaping/bidi-reordering for the PDF export above.
     "arabic-reshaper==3.0.1",
     "python-bidi==0.6.11",
+    # Chat attachment reading (utils/file_reader.py), imported directly, so
+    # pinned here rather than relying on frappe_assistant_core's open ranges.
+    # Each import is inside the reader for its file type: if one is missing,
+    # that type comes back as "could not parse" and the model is pointed to
+    # extract_file_content; pillow-heif is optional by design (HEIC only).
+    # openpyxl, Pillow and xlrd are pinned by frappe itself.
+    "PyMuPDF==1.28.0",
+    "python-docx==1.2.0",
+    "pandas==3.0.3",
+    "odfpy==1.4.1",
+    "pillow-heif==1.8.1",
 ]
 
 [build-system]

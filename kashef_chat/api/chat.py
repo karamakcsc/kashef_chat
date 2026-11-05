@@ -17,6 +17,8 @@ CANCEL_FLAG_TTL_SEC = 180
 @frappe.whitelist()
 def get_settings():
 	"""Safe subset of settings the frontend needs to decide what to render. No API keys."""
+	from kashef_chat.api import approvals
+
 	settings = frappe.get_single("Kashef Chat Settings")
 	# `chat_access_roles` (Kashef Chat Permissions) gates the whole widget,
 	# same as enable_chat -- both must pass for it to render at all.
@@ -32,6 +34,9 @@ def get_settings():
 		"enable_voice_input": bool(permissions_settings.get_permissions_doc().enable_voice_input)
 		if enable_chat
 		else False,
+		# Chat references to these open the Desk form, not the Document Viewer
+		# (the `kashef_chat_open_in_desk` hook; see api/approvals.py).
+		"open_in_desk_doctypes": approvals.open_in_desk_doctypes() if enable_chat else [],
 	}
 
 
@@ -211,12 +216,26 @@ def _run_agent_turn(settings, provider_row, prior_wire_messages, new_user_messag
 		frappe.cache.delete_value(cancel_key)
 	is_cancelled = (lambda: bool(frappe.cache.get_value(cancel_key))) if cancel_key else None
 
+	# Tools run inside this request and can't see which conversation called
+	# them. Apps that keep records per conversation (kashef_reconciliation)
+	# read this; on a brand-new chat `session` is still None because the Note
+	# is only created below, so they key on `turn_id` and fill the session in
+	# from the kashef_chat_on_turn_saved hook.
+	turn = {"session": session_name, "turn_id": request_id or frappe.generate_hash(length=12)}
+	frappe.local.kashef_chat_turn = turn
+	# Tools may return a display block (exact markdown shown verbatim, see
+	# utils/display_blocks.py). Only this in-process chat substitutes them; MCP
+	# clients and the mobile app never see the flag and get plain markdown.
+	frappe.flags.kashef_chat_display_blocks = True
+
 	try:
-		reply = agent_loop.run(settings, provider_row, llm_history, system_prompt, is_cancelled=is_cancelled)
+		reply = agent_loop.run(settings, provider_row, llm_history, system_prompt, is_cancelled=is_cancelled, display_blocks=True)
 	except Exception:
 		frappe.log_error(title="Kashef Chat: provider error", message=frappe.get_traceback())
 		frappe.throw(_("The assistant provider returned an error. Please check the configured API key and try again."))
 	finally:
+		frappe.local.kashef_chat_turn = None
+		frappe.flags.kashef_chat_display_blocks = False
 		if cancel_key:
 			frappe.cache.delete_value(cancel_key)
 
@@ -228,12 +247,14 @@ def _run_agent_turn(settings, provider_row, prior_wire_messages, new_user_messag
 		# turn completes means no assistant bubble at all, not an error and
 		# not a partial one -- only the user's own message (if any) gets persisted.
 		session_name = notes_store.create_or_update(session_name, base_messages, first_user_message=first_user_text)
+		_run_turn_saved_hooks(session_name, turn["turn_id"])
 		return {"session_name": session_name, "cancelled": True, "reply": None}
 
 	updated_messages = base_messages + [
 		notes_store.message_to_wire("assistant", reply["content"], frappe.utils.now_datetime().isoformat())
 	]
 	session_name = notes_store.create_or_update(session_name, updated_messages, first_user_message=first_user_text)
+	_run_turn_saved_hooks(session_name, turn["turn_id"])
 
 	return {
 		"session_name": session_name,
@@ -245,6 +266,16 @@ def _run_agent_turn(settings, provider_row, prior_wire_messages, new_user_messag
 			"tool_calls": reply.get("tool_calls") or [],
 		},
 	}
+
+
+def _run_turn_saved_hooks(session_name, turn_id):
+	"""`kashef_chat_on_turn_saved` hooks get (session_name, turn_id) once the
+	Note exists. A failing hook is logged and never breaks the chat reply."""
+	for method in frappe.get_hooks("kashef_chat_on_turn_saved") or []:
+		try:
+			frappe.get_attr(method)(session_name=session_name, turn_id=turn_id)
+		except Exception:
+			frappe.log_error(title=f"Kashef Chat: {method} failed", message=frappe.get_traceback())
 
 
 def _parse_attachments(attachments):

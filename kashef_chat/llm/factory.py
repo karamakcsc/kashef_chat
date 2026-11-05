@@ -12,11 +12,16 @@ PROVIDER_CLASSES = {
 }
 
 
-def get_provider(provider_row):
+def get_provider(provider_row, model=None, timeout=None):
+	"""`model` overrides the row's model with the same credentials (e.g. a second
+	reader on another model of the same account); `timeout` sets the client
+	timeout. Both default to the previous behaviour."""
 	provider_class = PROVIDER_CLASSES.get(provider_row.provider_type)
 	if not provider_class:
 		frappe.throw(f"Unknown provider type: {provider_row.provider_type}")
 
 	api_key = provider_row.get_password("api_key") if provider_row.api_key else None
 
-	return provider_class(api_key=api_key, model=provider_row.model, base_url=provider_row.base_url)
+	return provider_class(
+		api_key=api_key, model=model or provider_row.model, base_url=provider_row.base_url, timeout=timeout
+	)

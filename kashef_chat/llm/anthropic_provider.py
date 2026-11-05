@@ -1,6 +1,6 @@
 import frappe
 
-from kashef_chat.llm.base import BaseProvider
+from kashef_chat.llm.base import BaseProvider, LLMOutputTruncated
 
 try:
 	import anthropic
@@ -8,27 +8,55 @@ except ImportError:
 	anthropic = None
 
 DEFAULT_MAX_TOKENS = 4096
+STRUCTURED_TOOL_NAME = "record_structured_output"
 
 
 class AnthropicProvider(BaseProvider):
-	def send(self, messages, system_prompt="", tools=None):
+	def send(self, messages, system_prompt="", tools=None, response_schema=None, max_tokens=None):
 		if not anthropic:
 			frappe.throw("The 'anthropic' python package is not installed in this bench's environment")
+		if tools and response_schema:
+			frappe.throw("tools and response_schema can't be combined")
 
-		client = anthropic.Anthropic(api_key=self.api_key, base_url=self.base_url or None)
+		client = anthropic.Anthropic(**self.client_kwargs())
 
 		kwargs = {
 			"model": self.model,
-			"max_tokens": DEFAULT_MAX_TOKENS,
+			"max_tokens": max_tokens or DEFAULT_MAX_TOKENS,
 			"messages": self._to_anthropic_messages(messages),
 		}
 		if system_prompt:
 			kwargs["system"] = system_prompt
 		if tools:
 			kwargs["tools"] = [self._to_anthropic_tool(tool) for tool in tools]
+		if response_schema:
+			# Anthropic has no response_format: a single forced tool call whose
+			# input_schema is the wanted schema gives the same guarantee.
+			kwargs["temperature"] = 0
+			kwargs["tools"] = [
+				{
+					"name": STRUCTURED_TOOL_NAME,
+					"description": "Record the result.",
+					"input_schema": response_schema,
+				}
+			]
+			kwargs["tool_choice"] = {"type": "tool", "name": STRUCTURED_TOOL_NAME}
 
 		response = client.messages.create(**kwargs)
-		return self._from_anthropic_response(response)
+		result = self._from_anthropic_response(response)
+		if response_schema:
+			if result["truncated"]:
+				raise LLMOutputTruncated(f"{self.model} stopped at the output token cap")
+			result["parsed"] = next(
+				(
+					call["input"]
+					for call in result["tool_calls"] or []
+					if call["name"] == STRUCTURED_TOOL_NAME
+				),
+				{},
+			)
+			result["tool_calls"] = None
+		return result
 
 	@staticmethod
 	def _to_anthropic_tool(tool):
@@ -103,4 +131,5 @@ class AnthropicProvider(BaseProvider):
 			"content": "\n".join(text_parts),
 			"tool_calls": tool_calls or None,
 			"tokens_used": (usage.input_tokens + usage.output_tokens) if usage else None,
+			"truncated": getattr(response, "stop_reason", None) == "max_tokens",
 		}

@@ -34,6 +34,7 @@ import frappe
 
 from kashef_chat.integrations import fac_bridge
 from kashef_chat.llm.factory import get_provider
+from kashef_chat.utils import display_blocks as blocks_util
 
 MAX_TOOL_OUTPUT_CHARS = 12000
 
@@ -47,11 +48,15 @@ CAP_REACHED_MESSAGE = (
 )
 
 
-def run(settings, provider_row, history, system_prompt, is_cancelled=None):
+def run(settings, provider_row, history, system_prompt, is_cancelled=None, display_blocks=False):
 	"""
 	Runs the tool-calling agent loop and returns a single dict:
 	{"content": str, "tokens_used": int | None, "tool_calls": [...], "cancelled": bool}.
 	`tool_calls` is this turn's list only, for the UI pill -- not for persistence.
+
+	`display_blocks`: tools' display blocks are collected and substituted into
+	the final reply (see utils/display_blocks.py); the chat passes True together
+	with frappe.flags.kashef_chat_display_blocks.
 
 	`is_cancelled` is a zero-arg callable checked between turns and between
 	tool calls; when it returns True, the loop stops immediately with
@@ -66,6 +71,10 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None):
 
 	messages = list(history)
 	tool_calls_made = []
+	blocks = {} if display_blocks else None
+
+	def finish(content):
+		return blocks_util.apply(content, blocks) if blocks else content
 
 	for turn in range(max_iterations):
 		if is_cancelled():
@@ -87,7 +96,7 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None):
 			for call in response["tool_calls"]:
 				if is_cancelled():
 					return _cancelled_result(tool_calls_made)
-				output = _execute_and_truncate(call)
+				output = _execute_and_truncate(call, blocks)
 				messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
 				tool_calls_made.append({"name": call["name"], "input": call["input"], "output": output})
 			continue
@@ -95,7 +104,7 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None):
 		content = response.get("content") or ""
 		if content:
 			return {
-				"content": content,
+				"content": finish(content),
 				"tokens_used": response.get("tokens_used"),
 				"tool_calls": tool_calls_made,
 				"cancelled": False,
@@ -110,7 +119,7 @@ def run(settings, provider_row, history, system_prompt, is_cancelled=None):
 		break
 
 	return {
-		"content": CAP_REACHED_MESSAGE,
+		"content": finish(CAP_REACHED_MESSAGE),
 		"tokens_used": None,
 		"tool_calls": tool_calls_made,
 		"cancelled": False,
@@ -121,9 +130,15 @@ def _cancelled_result(tool_calls_made):
 	return {"content": "", "tokens_used": None, "tool_calls": tool_calls_made, "cancelled": True}
 
 
-def _execute_and_truncate(call):
+def _execute_and_truncate(call, blocks=None):
 	try:
-		output = _to_text(fac_bridge.execute_tool(call["name"], call["input"]))
+		result = fac_bridge.execute_tool(call["name"], call["input"])
+		if blocks is not None:
+			# The model gets the block's id, not its markdown (nothing to retype).
+			result, block = blocks_util.extract(result)
+			if block:
+				blocks[block["id"]] = block["markdown"]
+		output = _to_text(result)
 	except Exception as e:
 		# frappe.throw() (which FAC's own tool argument validation uses)
 		# queues a client-visible message via frappe.msgprint's side channel
