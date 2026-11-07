@@ -4078,3 +4078,54 @@ terms (`agent.friendly_error`).
 - The old-tab guard and the busy guard both refused as described.
 - There's no browser on the server, so the panel itself (progress line, Stop
   button) still needs a person to look at it.
+
+## Posting to a chat after its turn has ended (`chat.post_to_session`)
+
+### Why
+
+A photo statement in kashef_reconciliation is read by a background job on
+the `long` queue, the same queue as the chat turn. On this bench one long
+worker serves every site, so the reading starts only **after** the turn that
+asked for it has ended. The tool can't wait for it; that would deadlock.
+Before this change the result showed only in Desk: the chat said "reading in
+the background" and then nothing appeared.
+
+### What
+
+`kashef_chat.api.chat.post_to_session(session_name, user, content)` is a
+public API for other apps, called from a background job running as that user.
+It:
+- appends an assistant message to one of the user's existing chats;
+- saves it to the Note through `notes_store` and commits;
+- publishes `kashef_chat_session_message` `{session_name, content,
+  message_index}` to the user.
+
+It makes no model call, and the text is shown exactly as given. Later turns
+see it as an earlier assistant message. It returns `False` when the chat is
+gone or isn't the user's, and it never creates a chat.
+
+Both writers hold the same Redis lock per Note while they read, append and
+save: `post_to_session` and the turn's own final append in `_run_agent_turn`.
+That way a post that lands during a turn can't be lost to a read-append-save
+race.
+
+In the panel (`bind_session_events`, bound at init):
+- if that chat is open, the message is rendered in place, above any typing
+  indicator;
+- otherwise a Kashef toast opens it.
+
+kashef_chat stays generic: it doesn't know what is posted or why.
+
+### Verified on poc (2026-11-08)
+
+A new chat used a fresh copy of the handwritten photo plus the SAP export:
+
+| Step | Time | What happened |
+|---|---|---|
+| Turn 1 | 71 s | Ingested both files and asked for the company |
+| Turn 2: «نعم» | 32 s | `ingest` ×2, then `kashef_recon_start`. The reply said the result would appear in this chat. KRC was **Processing**; the photo statement was **Queued**. |
+| Background reading | 48 s after turn 2 ended | The reading finished, matching ran, and an assistant message with the Arabic summary tables and the document card was saved to the Note |
+| Realtime | 1 s after matching | `kashef_chat_session_message` published to `user:Administrator` (captured on Redis) |
+
+There's no browser on the server, so a person still needs to check the panel
+rendering.

@@ -236,6 +236,7 @@
 			if (state.settings.enable_chat) {
 				build_widget();
 				handle_collab_deep_link();
+				bind_session_events();
 			}
 		});
 	}
@@ -1387,6 +1388,44 @@
 		frappe.realtime.on("kashef_chat_turn", (data) => {
 			const pending = state.pending_turn;
 			if (pending && data && data.request_id === pending.request_id) settle_turn(data);
+		});
+	}
+
+	// A message another app added to a chat after its turn ended (server:
+	// chat.post_to_session), e.g. a reconciliation whose photo finished reading
+	// in the background. Already saved in the Note: shown in place if that chat
+	// is open, otherwise a toast that opens it.
+	function bind_session_events() {
+		if (state.session_events_bound || !frappe.realtime) return;
+		state.session_events_bound = true;
+		frappe.realtime.on("kashef_chat_session_message", (data) => {
+			if (!data || !data.session_name || !data.content) return;
+			const open = $panel && $panel.hasClass("kashef-chat-open");
+			if (state.current_session === data.session_name) {
+				if (!state.has_messages) {
+					$thread.empty();
+					state.has_messages = true;
+				}
+				const index = typeof data.message_index === "number" ? data.message_index : state.message_count;
+				// Keep the typing indicator (a turn may be running) below the new message.
+				const $typing = $activeTyping;
+				render_message("assistant", data.content, null, index);
+				state.message_count = Math.max(state.message_count, index + 1);
+				if ($typing) {
+					$typing.appendTo($thread);
+					$thread.find(".kashef-chat-progress").appendTo($thread);
+				}
+				scroll_to_bottom();
+				if (open) return;
+			}
+			show_kashef_toast({
+				icon: "message-circle",
+				message: __("Kashef has a new result for you"),
+				onClick: () => {
+					open_panel();
+					open_session(data.session_name);
+				},
+			});
 		});
 	}
 

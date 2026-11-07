@@ -29,6 +29,7 @@ BUSY_PREFIX = "kashef_chat:busy:"
 ASYNC_TURN_MODE = "async"
 RELOAD_MESSAGE = "Kashef Chat was updated. Please reload the page (Ctrl+Shift+R) and send your message again."
 PROGRESS_EVENT = "kashef_chat_progress"
+SESSION_MESSAGE_EVENT = "kashef_chat_session_message"
 
 
 @frappe.whitelist()
@@ -102,11 +103,15 @@ def cancel_generation(request_id):
 	calls so the loop doesn't keep going once it notices."""
 	if not request_id:
 		return
-	frappe.cache.set_value(_cancel_cache_key(frappe.session.user, request_id), 1, expires_in_sec=CANCEL_FLAG_TTL_SEC)
+	frappe.cache.set_value(
+		_cancel_cache_key(frappe.session.user, request_id), 1, expires_in_sec=CANCEL_FLAG_TTL_SEC
+	)
 
 
 @frappe.whitelist()
-def send_message(session_name=None, message="", attachments=None, provider=None, request_id=None, turn_mode=None):
+def send_message(
+	session_name=None, message="", attachments=None, provider=None, request_id=None, turn_mode=None
+):
 	"""Saves the user's message to the Note, queues the turn and returns at once
 	({session_name, request_id, queued}). The reply arrives over realtime
 	(kashef_chat_turn) or from get_turn_result."""
@@ -125,13 +130,20 @@ def send_message(session_name=None, message="", attachments=None, provider=None,
 		prior_wire_messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
 
 	user_wire_message = notes_store.message_to_wire(
-		"user", message, frappe.utils.now_datetime().isoformat(), attachments=_wire_attachments(attachments) or None
+		"user",
+		message,
+		frappe.utils.now_datetime().isoformat(),
+		attachments=_wire_attachments(attachments) or None,
 	)
-	return _start_turn(provider_row, [*prior_wire_messages, user_wire_message], session_name, request_id, attachments)
+	return _start_turn(
+		provider_row, [*prior_wire_messages, user_wire_message], session_name, request_id, attachments
+	)
 
 
 @frappe.whitelist()
-def edit_and_resend(session_name, message_index, edited_text, attachments=None, provider=None, request_id=None, turn_mode=None):
+def edit_and_resend(
+	session_name, message_index, edited_text, attachments=None, provider=None, request_id=None, turn_mode=None
+):
 	"""Edit-and-resend, ported from the mobile app's `_editAndResend`: the
 	edited message and everything after it (both what's shown and what's fed
 	to the LLM) is discarded, then the edited text is sent as a fresh turn
@@ -165,9 +177,14 @@ def edit_and_resend(session_name, message_index, edited_text, attachments=None, 
 	settings = _enabled_settings()
 	provider_row = settings.get_provider_row(provider if settings.allow_user_provider_choice else None)
 	user_wire_message = notes_store.message_to_wire(
-		"user", edited_text, frappe.utils.now_datetime().isoformat(), attachments=_wire_attachments(attachments) or None
+		"user",
+		edited_text,
+		frappe.utils.now_datetime().isoformat(),
+		attachments=_wire_attachments(attachments) or None,
 	)
-	return _start_turn(provider_row, [*messages[:message_index], user_wire_message], session_name, request_id, attachments)
+	return _start_turn(
+		provider_row, [*messages[:message_index], user_wire_message], session_name, request_id, attachments
+	)
 
 
 @frappe.whitelist()
@@ -197,7 +214,9 @@ def regenerate(session_name, message_index, provider=None, request_id=None, turn
 def get_turn_result(request_id):
 	"""Polling fallback when realtime is unavailable: {status: queued | running |
 	done | cancelled | error, ...}. Only the user's own turns."""
-	return frappe.cache.get_value(_turn_key(frappe.session.user, request_id), use_local_cache=False) or {"status": "unknown"}
+	return frappe.cache.get_value(_turn_key(frappe.session.user, request_id), use_local_cache=False) or {
+		"status": "unknown"
+	}
 
 
 def _require_async_client(turn_mode):
@@ -207,6 +226,45 @@ def _require_async_client(turn_mode):
 
 def _busy_key(session_name):
 	return f"{BUSY_PREFIX}{session_name}"
+
+
+def _note_lock(session_name):
+	return frappe.cache.lock(
+		f"kashef_chat:note_lock:{frappe.local.site}:{session_name}", timeout=60, blocking_timeout=60
+	)
+
+
+def post_to_session(session_name, user, content):
+	"""Public API for other apps: add an assistant message to one of `user`'s
+	existing chats, outside any turn -- for work that finishes after the turn
+	that started it (kashef_reconciliation reads a photo in a background job,
+	and the chat turn that asked for it has long ended). The message is saved to
+	the Note first (and committed), then pushed to the user's open panel over
+	realtime (SESSION_MESSAGE_EVENT). No model call; the text is shown as given,
+	and later turns see it as an earlier assistant message.
+
+	Returns False (and does nothing) when the chat is gone or isn't the user's.
+	Never creates a chat."""
+	content = (content or "").strip()
+	if not (session_name and user and content):
+		return False
+	with _note_lock(session_name):
+		try:
+			messages = notes_store.get_session(session_name, user)["messages"]
+		except (frappe.DoesNotExistError, frappe.PermissionError):
+			frappe.clear_last_message()
+			return False
+		messages.append(
+			notes_store.message_to_wire("assistant", content, frappe.utils.now_datetime().isoformat())
+		)
+		notes_store.create_or_update(session_name, messages)
+		frappe.db.commit()
+	frappe.publish_realtime(
+		SESSION_MESSAGE_EVENT,
+		{"session_name": session_name, "content": content, "message_index": len(messages) - 1},
+		user=user,
+	)
+	return True
 
 
 def _turn_key(user, request_id):
@@ -230,7 +288,9 @@ def _start_turn(provider_row, wire_messages, session_name, request_id, last_atta
 	if session_name and frappe.cache.get_value(_busy_key(session_name), use_local_cache=False):
 		frappe.throw(_("A reply is still being prepared for this chat. Wait for it, or press Stop."))
 	first_user_text = next((m["t"] for m in wire_messages if m["r"] == "user"), "")
-	session_name = notes_store.create_or_update(session_name, wire_messages, first_user_message=first_user_text)
+	session_name = notes_store.create_or_update(
+		session_name, wire_messages, first_user_message=first_user_text
+	)
 	frappe.cache.set_value(_busy_key(session_name), request_id, expires_in_sec=TURN_JOB_TIMEOUT_SEC + 60)
 	user = frappe.session.user
 	frappe.cache.set_value(
@@ -267,7 +327,9 @@ def run_turn_job(session_name, request_id, provider_name, message_count, last_at
 			{"status": "running", "stage": stage, "detail": detail, "session_name": session_name},
 			expires_in_sec=TURN_RESULT_TTL_SEC,
 		)
-		frappe.publish_realtime(PROGRESS_EVENT, {"request_id": request_id, "stage": stage, "detail": detail}, user=user)
+		frappe.publish_realtime(
+			PROGRESS_EVENT, {"request_id": request_id, "stage": stage, "detail": detail}, user=user
+		)
 
 	def finish(result):
 		result = {**result, "request_id": request_id, "session_name": session_name}
@@ -278,7 +340,9 @@ def run_turn_job(session_name, request_id, provider_name, message_count, last_at
 
 	try:
 		settings = _enabled_settings()
-		provider_row = settings.get_provider_row(provider_name if settings.allow_user_provider_choice else None)
+		provider_row = settings.get_provider_row(
+			provider_name if settings.allow_user_provider_choice else None
+		)
 		messages = notes_store.get_session(session_name, user)["messages"][:message_count]
 		reader_row = settings.get_file_reading_provider_row(provider_row)
 		progress("reading")
@@ -344,9 +408,17 @@ def _run_agent_turn(settings, provider_row, session_name, request_id, llm_histor
 		return {"cancelled": True, "reply": None}
 
 	# Re-read: the Note is the source of truth, written before the turn started.
-	messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
-	messages.append(notes_store.message_to_wire("assistant", reply["content"], frappe.utils.now_datetime().isoformat()))
-	notes_store.create_or_update(session_name, messages)
+	# Under the Note lock: another app may post to this chat meanwhile
+	# (post_to_session), and a read-append-save race would drop one message.
+	with _note_lock(session_name):
+		messages = notes_store.get_session(session_name, frappe.session.user)["messages"]
+		messages.append(
+			notes_store.message_to_wire(
+				"assistant", reply["content"], frappe.utils.now_datetime().isoformat()
+			)
+		)
+		notes_store.create_or_update(session_name, messages)
+		frappe.db.commit()
 	_run_turn_saved_hooks(session_name, request_id)
 	return {
 		"cancelled": False,
@@ -434,13 +506,19 @@ def _wire_to_llm_history(wire_messages, provider_row=None):
 	the model with the file silently gone. Older attachments stay as plain
 	text to keep every later turn cheap."""
 	last_with_files = next(
-		(i for i in range(len(wire_messages) - 1, -1, -1) if wire_messages[i]["r"] == "user" and wire_messages[i].get("at")),
+		(
+			i
+			for i in range(len(wire_messages) - 1, -1, -1)
+			if wire_messages[i]["r"] == "user" and wire_messages[i].get("at")
+		),
 		None,
 	)
 	history = []
 	for i, m in enumerate(wire_messages):
 		if i == last_with_files:
-			history.append(_build_llm_user_message(m.get("t") or "", _wire_attachments_to_api(m["at"]), provider_row))
+			history.append(
+				_build_llm_user_message(m.get("t") or "", _wire_attachments_to_api(m["at"]), provider_row)
+			)
 		else:
 			history.append({"role": m["r"], "content": m.get("t") or ""})
 	return history

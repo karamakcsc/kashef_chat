@@ -41,7 +41,9 @@ Other apps build on kashef_chat (e.g. `kashef_reconciliation`). They rely on
 the public block at the end of `utils/file_reader.py`, the optional
 `response_schema` / `timeout` / model override in `llm/*`, and the
 `frappe.local.kashef_chat_turn` + `kashef_chat_on_turn_saved` hook in
-`api/chat.py`, the `kashef_chat_open_in_desk` hook, and display blocks. Keep
+`api/chat.py`, `chat.post_to_session` (a message posted to a chat after its turn
+ended, e.g. by a background job), the `kashef_chat_open_in_desk` hook, and
+display blocks. Keep
 those backward compatible; see INTEGRATION_NOTES ("Public APIs for other apps").
 
 ## Commands (run from the bench root)
