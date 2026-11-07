@@ -4129,3 +4129,19 @@ A new chat used a fresh copy of the handwritten photo plus the SAP export:
 
 There's no browser on the server, so a person still needs to check the panel
 rendering.
+
+## Reading guide: call the tool, don't retype the file (2026-11-08)
+
+`READING_GUIDE` told the model to "present EVERYTHING": every row, as tables,
+with totals. Asked "طابق الملفات" with two spreadsheets attached, gpt-5-mini
+retyped both files row by row before calling the reconciliation tool, which
+reads the files itself. That first reply took 70–136 s on poc.
+
+The guide now starts by asking what the user wants:
+- **an action a tool performs on the file** (reconcile, import, create
+  records): call the tool with the file_url, and don't reproduce the content;
+- **to see, read, extract or check the content:** the table rules apply, as
+  before.
+
+Verified on poc with the same files and wording: 24 s, then 47 s per turn,
+with no tables retyped. Plain "read this file" chats are unchanged.
