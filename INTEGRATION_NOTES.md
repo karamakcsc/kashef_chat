@@ -4145,3 +4145,40 @@ The guide now starts by asking what the user wants:
 
 Verified on poc with the same files and wording: 24 s, then 47 s per turn,
 with no tables retyped. Plain "read this file" chats are unchanged.
+
+## Installing on another bench with no manual steps (2026-12-03)
+
+Before installing on a second server, every requirement was checked against
+how `bench get-app` and `bench install-app` actually behave (bench 5.31,
+Frappe 16.33):
+
+- **Python packages** were already automatic: `bench get-app` runs
+  `pip install -e` on the app, which installs `[project].dependencies`.
+- **The DejaVu font** (see "OS-level (non-pip) dependency found" above) was
+  the one requirement that was not. `[deploy.dependencies.apt]` is read only
+  by Frappe Cloud, so a self-hosted bench without `fonts-dejavu-core` would
+  silently export Arabic PDFs as blank boxes. DejaVuSans.ttf and
+  DejaVuSans-Bold.ttf (1.4 MB, Bitstream Vera license, copied with its
+  copyright file to `kashef_chat/fonts/LICENSE-DejaVu.txt`) now ship in
+  `kashef_chat/fonts/`. `api/export.py` loads the bundled copy first and
+  the system copy only if that is missing. Checked: an Arabic table PDF
+  builds from the bundled path.
+- **`required_apps`** is now `["buildswithpaul/frappe_assistant_core"]`.
+  With a bare name, a required app missing from the bench made `install-app`
+  call `frappe.installer.find_org`, which probes only the `frappe/` and
+  `erpnext/` GitHub orgs and then raises a bare `InvalidRemoteException`.
+  That is the error seen on the first install attempt on the second server.
+  With `org/repo`, `parse_app_name` resolves the name locally (no network)
+  and a missing app fails with `App frappe_assistant_core not in apps.txt`.
+  The lowercase repo name matters: GitHub accepts it, and it is also the
+  folder name bench clones into, which must match the Python module.
+  `is_required_by` (uninstall checks) parses `org/repo` the same way.
+
+Still not automatic, by design of bench: `required_apps` installs an app
+that is already in the bench on the site; it never downloads one. `bench
+get-app --resolve-deps` could, but it reads `hooks.py` through GitHub's
+unauthenticated API, which can't see this private repo, so it resolves
+nothing here. README's Installation section lists the `get-app` order.
+
+kashef_reconciliation got the same `org/repo` change for its three
+required apps.
