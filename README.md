@@ -120,6 +120,12 @@ bench --site $YOUR_SITE migrate
 bench restart
 ```
 
+After `migrate`, **Kashef Chat** shows in the **Apps** menu (sidebar header)
+and on the apps screen for desk users, opening the `/desk/kashef-chat`
+workspace. That workspace links Rooms, Department Requests, Conversations
+(`Note`), Kashef Chat Settings, Kashef Chat Permissions and Assistant Core
+Settings. The chat itself stays the floating widget on every Desk page.
+
 What happens automatically:
 
 - **Python packages:** every dependency in `pyproject.toml` (the
@@ -130,6 +136,18 @@ What happens automatically:
   `pip install`ed by hand.
 - **Fonts:** bundled in the app, so there is no `apt install` step.
 - **JS/CSS assets:** built by `bench get-app`.
+- **Shipped data:** the `Kashef Chat Chart` Dashboard Chart Source
+  (fixture, `fixtures/dashboard_chart_source.json`) and the default system
+  prompt (seeded by `after_migrate`). Providers, API keys, File Reading
+  Provider and Chat Access Roles are per-site settings and never fixtures.
+  They hold key material or depend on that site's users.
+- **Desk navigation:** the workspace, sidebar, desktop icon and Apps-menu
+  entry ship as files and are loaded by `migrate`. The sidebar ships twice:
+  `kashef_chat/sidebar/` for frappe 16.6x and later (`Sidebar` doctype), and
+  `workspace_sidebar/` for earlier 16.x. Keep both. On 16.6x, `migrate`
+  deletes a standard `Sidebar` that has no file, so the sidebar would fall
+  back to one frappe generates. See `INTEGRATION_NOTES.md` ("Apps menu entry
+  and desk navigation").
 - **Required apps on the site:** `install-app` installs
   `frappe_assistant_core` on the site before this app.
 

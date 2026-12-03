@@ -22,16 +22,24 @@ app_license = "mit"
 # and so `bench get-app --resolve-deps` knows where to fetch it from.
 required_apps = ["buildswithpaul/frappe_assistant_core"]
 
-# Each item in the list will be shown as an app in the apps page
-# add_to_apps_screen = [
-# 	{
-# 		"name": "kashef_chat",
-# 		"logo": "/assets/kashef_chat/logo.png",
-# 		"title": "Kashef Chat",
-# 		"route": "/kashef_chat",
-# 		"has_permission": "kashef_chat.api.permission.has_app_permission"
-# 	}
-# ]
+app_logo_url = "/assets/kashef_chat/icons/kashef-chat.svg"
+app_home = "/desk/kashef-chat"
+
+# The Apps menu (sidebar header) and the apps screen list only apps that
+# declare this; without it the app is installed but missing from both. The
+# route opens the "Kashef Chat" workspace (kashef_chat/workspace/), whose
+# sidebar ships as kashef_chat/sidebar/ (frappe 16.6x) and
+# workspace_sidebar/ (earlier 16.x). See INTEGRATION_NOTES ("Apps menu entry
+# and desk navigation").
+add_to_apps_screen = [
+	{
+		"name": app_name,
+		"logo": app_logo_url,
+		"title": app_title,
+		"route": app_home,
+		"has_permission": "kashef_chat.api.permission.has_app_permission",
+	}
+]
 
 # Includes in <head>
 # ------------------

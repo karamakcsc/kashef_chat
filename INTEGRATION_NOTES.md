@@ -4182,3 +4182,86 @@ nothing here. README's Installation section lists the `get-app` order.
 
 kashef_reconciliation got the same `org/repo` change for its three
 required apps.
+
+## Apps menu entry and desk navigation (2026-12-04)
+
+kashef_chat had no entry in the Apps menu (sidebar header) or on the apps
+screen, and no workspace. frappe 16 lists only apps that declare
+`add_to_apps_screen` (`frappe/apps.py::get_apps`), and the block in
+`hooks.py` was still the commented-out template. Everything was reachable
+only through the floating widget, or by typing a doctype URL.
+
+What ships now, in the same shape as kashef_reconciliation:
+
+| Record | File |
+|---|---|
+| Apps-menu entry | `add_to_apps_screen` in `hooks.py`: route `/desk/kashef-chat`, logo `public/icons/kashef-chat.svg` |
+| Who sees the entry | `api/permission.py::has_app_permission`: Administrator and System Users |
+| Workspace `Kashef Chat` | `kashef_chat/workspace/kashef_chat/` |
+| Sidebar `Kashef Chat` (`Sidebar` doctype) | `kashef_chat/sidebar/kashef_chat/` |
+| Sidebar `Kashef Chat` (old `Workspace Sidebar`) | `workspace_sidebar/kashef_chat.json` |
+| Desktop Icon `Kashef Chat` | `desktop_icon/kashef_chat.json` |
+
+The workspace has four quick links (Settings, Permissions, Rooms, Department
+Requests) and three cards. **Conversations** opens `Note`, because chat
+history is stored there. **Collaborate** has Rooms and Department Requests.
+**Setup** has Kashef Chat Settings, Kashef Chat Permissions and Assistant Core
+Settings. `Kashef Chat Direct Message` is left out on purpose: it is the
+pre-rooms storage that the rooms migration copies from and leaves in place.
+`Kashef Chat Provider` and `Kashef Chat Room Member` are left out too, because
+they are child tables edited inside their parents.
+
+Decisions:
+
+- **`has_app_permission` does not read `Chat Access Roles` / `Enable
+  Chat`.** Those gate the floating widget. This workspace is also where a
+  System Manager turns the chat back on, so hiding it together with the
+  widget would hide that switch. The entry only decides what is listed;
+  every link behind it still checks the user's own doctype permissions.
+- **Two sidebar files.** From around frappe 16.6x the sidebar is a
+  `Sidebar` record exported per module, and the app-level
+  `workspace_sidebar/` folder is no longer imported. A `Sidebar` marked
+  standard with no file in its app counts as an orphan, so `bench migrate`
+  deletes it (`frappe/model/sync.py`, `remove_orphan_entities`), and the
+  module falls back to a sidebar frappe computes on the fly. Earlier 16.x
+  releases have no `Sidebar` doctype, skip that folder, and read
+  `workspace_sidebar/`. Both files carry the same items.
+- **`"standard": 1` in the workspace file.** Without it the workspace is
+  imported as a site's own page rather than app content. erpnext's workspace
+  files all carry it. kashef_reconciliation's workspace file lacked it too and
+  got the same one-line fix.
+- **The `app` column of `Workspace` stays empty.** frappe 16.62 dropped
+  `Workspace.app` and derives the app from the module
+  (`desk/doctype/workspace/workspace.py`, the docstring of
+  `get_workspace_app`).
+- The files were written to match kashef_reconciliation's exported ones
+  field for field, not created through developer mode, so the bench never
+  ran with `developer_mode` on. To change them later, edit them on a
+  developer-mode site; frappe writes the files back.
+
+Verified on demo-reconcile (frappe 16.62.2) through the console after
+`migrate`:
+- `get_apps()` returns erpnext, kashef_chat (`/desk/kashef-chat`) and
+  kashef_reconciliation.
+- The workspace, Sidebar and Desktop Icon are standard. The sidebar has 8
+  items, and `get_desktop_page` builds 3 cards and 4 shortcuts.
+- The logo is served (200).
+- `has_app_permission` is True for a System User and False for Guest. The
+  site has no Website User to check that case.
+
+Fixtures audit, same day. Everything in the demo-reconcile database that
+belongs to kashef_chat or kashef_reconciliation was compared with the apps'
+files: Custom Field, Property Setter, Client/Server Script, Custom DocPerm,
+Report, Print Format, Notification, Dashboard Chart/Number Card/Dashboard,
+Web Form, Page, Dashboard Chart Source, Workspace, Sidebar, Desktop Icon,
+Dock and Workflow, plus the roles the doctypes grant. Nothing app-owned
+exists only in the database. The only site-level differences are per-site
+by design: Providers, keys, File Reading Provider, Chat Access Roles, the
+stored system prompt, Proposed statement formats, and three `Custom DocPerm`
+rows on Kashef Reconciliation (Role Permissions Manager, 2026-11-08). Those
+rows clear `if_owner` for Accounts User, which the app's own rows set.
+
+The Desktop Icon arrives through `import_desktop_icon_fixtures`, which
+`migrate` runs. If the site's row is newer than the file, `migrate` keeps
+the row; `import_desktop_icon_fixtures("kashef_chat", force=True)` re-imports
+the file.

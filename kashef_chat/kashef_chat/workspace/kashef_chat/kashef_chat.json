@@ -1,0 +1,143 @@
+{
+ "app": "kashef_chat",
+ "charts": [],
+ "content": "[{\"id\": \"kcHdr00001\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Quick Access</b></span>\", \"col\": 12}}, {\"id\": \"kcShc00001\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Kashef Chat Settings\", \"col\": 3}}, {\"id\": \"kcShc00002\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Kashef Chat Permissions\", \"col\": 3}}, {\"id\": \"kcShc00003\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Kashef Chat Room\", \"col\": 3}}, {\"id\": \"kcShc00004\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Kashef Chat Department Request\", \"col\": 3}}, {\"id\": \"kcSpc00001\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"kcHdr00002\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\"><b>Reports &amp; Masters</b></span>\", \"col\": 12}}, {\"id\": \"kcCrd00001\", \"type\": \"card\", \"data\": {\"card_name\": \"Conversations\", \"col\": 4}}, {\"id\": \"kcCrd00002\", \"type\": \"card\", \"data\": {\"card_name\": \"Collaborate\", \"col\": 4}}, {\"id\": \"kcCrd00003\", \"type\": \"card\", \"data\": {\"card_name\": \"Setup\", \"col\": 4}}]",
+ "creation": "2026-12-04 12:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "message",
+ "idx": 0,
+ "is_hidden": 0,
+ "label": "Kashef Chat",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Conversations",
+   "link_count": 1,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Chat Conversations (Note)",
+   "link_count": 0,
+   "link_to": "Note",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Collaborate",
+   "link_count": 2,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Kashef Chat Room",
+   "link_count": 0,
+   "link_to": "Kashef Chat Room",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Kashef Chat Department Request",
+   "link_count": 0,
+   "link_to": "Kashef Chat Department Request",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Setup",
+   "link_count": 3,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Kashef Chat Settings",
+   "link_count": 0,
+   "link_to": "Kashef Chat Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Kashef Chat Permissions",
+   "link_count": 0,
+   "link_to": "Kashef Chat Permissions",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Assistant Core Settings",
+   "link_count": 0,
+   "link_to": "Assistant Core Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "modified": "2026-12-04 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kashef Chat",
+ "name": "Kashef Chat",
+ "number_cards": [],
+ "owner": "Administrator",
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "roles": [],
+ "sequence_id": 51.0,
+ "shortcuts": [
+  {
+   "color": "Blue",
+   "label": "Kashef Chat Settings",
+   "link_to": "Kashef Chat Settings",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "label": "Kashef Chat Permissions",
+   "link_to": "Kashef Chat Permissions",
+   "type": "DocType"
+  },
+  {
+   "color": "Green",
+   "doc_view": "List",
+   "label": "Kashef Chat Room",
+   "link_to": "Kashef Chat Room",
+   "type": "DocType"
+  },
+  {
+   "color": "Orange",
+   "doc_view": "List",
+   "label": "Kashef Chat Department Request",
+   "link_to": "Kashef Chat Department Request",
+   "type": "DocType"
+  }
+ ],
+ "standard": 1,
+ "title": "Kashef Chat",
+ "type": "Workspace"
+}

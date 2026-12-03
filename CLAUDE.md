@@ -8,7 +8,7 @@ user's own permissions. Also ships Collaborate (rooms/DMs/department
 requests) and a Pending Approvals inbox.
 
 `README.md` is the feature overview. `INTEGRATION_NOTES.md` is the design log
-(latest section: v0.4 server-side attachment reading):
+(latest section: Apps menu entry and desk navigation):
 every non-trivial change has a section there explaining *why*. Read the
 relevant section before changing a feature, and add one for new work.
 
@@ -36,6 +36,8 @@ relevant section before changing a feature, and add one for new work.
 | `kashef_chat/setup/seed_defaults.py` | `after_migrate` hook that seeds the system prompt |
 | `kashef_chat/public/js/kashef_chat.bundle.js` | The whole Desk UI (single bundle); styles in `public/scss/kashef_chat.bundle.scss` |
 | `kashef_chat/patches/` | Migrations (`patches.txt`, `[post_model_sync]`) |
+| `kashef_chat/api/permission.py` | `has_app_permission`: who sees Kashef Chat on the Apps menu (`add_to_apps_screen` in `hooks.py`) |
+| `kashef_chat/kashef_chat/workspace/`, `kashef_chat/kashef_chat/sidebar/`, `kashef_chat/workspace_sidebar/`, `kashef_chat/desktop_icon/` | Desk navigation shipped as files: workspace, sidebar (new `Sidebar` doctype and old `Workspace Sidebar`), desktop icon. Logo: `public/icons/kashef-chat.svg`. See INTEGRATION_NOTES ("Apps menu entry and desk navigation") |
 
 Other apps build on kashef_chat (e.g. `kashef_reconciliation`). They rely on
 the public block at the end of `utils/file_reader.py`, the optional
