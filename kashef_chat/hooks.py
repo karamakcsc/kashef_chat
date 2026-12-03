@@ -14,9 +14,13 @@ app_license = "mit"
 # every chat would silently run with zero tools available. Declaring it
 # here makes `bench install-app kashef_chat` install it first automatically
 # (it must already be fetched into the bench via `bench get-app
-# frappe_assistant_core` -- required_apps installs an already-present app,
-# it doesn't fetch new source) instead of failing quietly at runtime.
-required_apps = ["frappe_assistant_core"]
+# https://github.com/buildswithpaul/Frappe_Assistant_Core` -- required_apps
+# installs an already-present app, it doesn't fetch new source) instead of
+# failing quietly at runtime. Written as org/repo so a missing app fails with
+# "App frappe_assistant_core not in apps.txt" rather than Frappe guessing the
+# frappe/ and erpnext/ GitHub orgs and raising a bare InvalidRemoteException,
+# and so `bench get-app --resolve-deps` knows where to fetch it from.
+required_apps = ["buildswithpaul/frappe_assistant_core"]
 
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [

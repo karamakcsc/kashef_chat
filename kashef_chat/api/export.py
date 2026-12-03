@@ -9,20 +9,19 @@ PDF generation deliberately does NOT use Frappe core's own
 neither wkhtmltopdf nor a Chrome/Chromium binary is installed on this bench,
 and installing either needs system-package access this session doesn't have.
 Instead this uses `reportlab` (pure Python, no system binary) with the
-DejaVu Sans font (/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf), which --
+DejaVu Sans font (bundled in kashef_chat/fonts/), which --
 confirmed via its cmap table, not assumed -- actually covers the Arabic
 Unicode block. Since reportlab does no text shaping itself, Arabic runs are
 pre-shaped and bidi-reordered with `arabic_reshaper`/`python-bidi` before
 being handed to the table.
 
-This font is an OS-level package (`fonts-dejavu-core` on Debian/Ubuntu), not
-a pip dependency -- declared in pyproject.toml's `[deploy.dependencies.apt]`
-(Frappe Cloud installs it automatically from there) and documented in
-README.md as a manual `apt install` step for self-hosted benches. Without
-it, `_build_table_pdf` below still works (falls back to reportlab's built-in
+The two font files ship inside this app (kashef_chat/fonts/, Bitstream Vera
+license, see LICENSE-DejaVu.txt there), so a fresh `bench get-app` has them
+with no OS-level `apt install` step. The system copy from `fonts-dejavu-core`
+is only a fallback if the bundled file is ever missing. With neither,
+`_build_table_pdf` below still works (falls back to reportlab's built-in
 Helvetica) but Arabic table content silently renders as blank/garbled boxes
--- Helvetica has no Arabic glyphs at all. This fallback exists only as a
-last resort, not as the expected normal path.
+-- Helvetica has no Arabic glyphs at all.
 
 Excel export uses Frappe's own `frappe.utils.xlsxutils` -- xlsx cells are
 plain Unicode strings, so Arabic/RTL text needs no special handling there.
@@ -54,8 +53,19 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
-DEJAVU_REGULAR = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-DEJAVU_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+_BUNDLED_FONTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
+_SYSTEM_FONTS_DIR = "/usr/share/fonts/truetype/dejavu"
+
+
+def _font_path(filename):
+	"""The copy bundled with the app first, so no apt package is needed; the
+	system copy only if the bundled one is missing."""
+	bundled = os.path.join(_BUNDLED_FONTS_DIR, filename)
+	return bundled if os.path.exists(bundled) else os.path.join(_SYSTEM_FONTS_DIR, filename)
+
+
+DEJAVU_REGULAR = _font_path("DejaVuSans.ttf")
+DEJAVU_BOLD = _font_path("DejaVuSans-Bold.ttf")
 ARABIC_RX = re.compile("[" + chr(0x0590) + "-" + chr(0x08FF) + "]")
 
 # Caps on what a single export/email request can build -- these are chat

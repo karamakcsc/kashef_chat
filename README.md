@@ -99,15 +99,10 @@ was wrongly treated as "still open" and silently skipped its toast).
   `hooks.py`, so `bench install-app kashef_chat` will install it
   automatically if it's already present in the bench, but cannot fetch its
   source for you.
-- **`fonts-dejavu-core`** (Debian/Ubuntu apt package) for PDF table export
-  with correct Arabic text — declared under `pyproject.toml`'s
-  `[deploy.dependencies.apt]` so Frappe Cloud installs it automatically; on
-  a self-hosted bench, install it manually:
-  ```bash
-  sudo apt install fonts-dejavu-core
-  ```
-  Without it, PDF export still works but Arabic table content renders as
-  blank/garbled boxes (see `api/export.py` for why).
+- **No system packages.** The DejaVu Sans fonts that PDF table export needs
+  for Arabic text ship inside the app (`kashef_chat/fonts/`), so there is no
+  `apt install` step. `fonts-dejavu-core` stays declared under
+  `pyproject.toml`'s `[deploy.dependencies.apt]` only as a fallback.
 
 ### Installation
 
@@ -115,18 +110,33 @@ You can install this app using the [bench](https://github.com/frappe/bench) CLI:
 
 ```bash
 cd $PATH_TO_YOUR_BENCH
-bench get-app frappe_assistant_core   # if not already in this bench
-bench get-app $URL_OF_THIS_REPO --branch version-16
+# 1. Fetch the required app first (skip if already in this bench)
+bench get-app https://github.com/buildswithpaul/Frappe_Assistant_Core --branch main
+# 2. Fetch this app (private repo: needs GitHub access on the server)
+bench get-app https://github.com/karamakcsc/kashef_chat.git --branch master
+# 3. Install on the site: frappe_assistant_core is installed first automatically
 bench --site $YOUR_SITE install-app kashef_chat
-bench build --app kashef_chat
 bench --site $YOUR_SITE migrate
+bench restart
 ```
 
-All Python dependencies (the `anthropic`/`openai` SDKs, `reportlab` +
-`arabic-reshaper` + `python-bidi` for PDF export, `odfpy` + `pillow-heif` for
-reading .ods and HEIC attachments) are declared in
-`pyproject.toml` and installed automatically as part of `bench get-app`/
-`bench setup requirements` — nothing needs to be `pip install`ed by hand.
+What happens automatically:
+
+- **Python packages:** every dependency in `pyproject.toml` (the
+  `anthropic`/`openai` SDKs, `reportlab` + `arabic-reshaper` + `python-bidi`
+  for PDF export, PyMuPDF/python-docx/pandas/odfpy/pillow-heif for reading
+  attachments) is installed by `bench get-app` (it runs `pip install -e` on
+  the app) and again by `bench setup requirements`. Nothing is
+  `pip install`ed by hand.
+- **Fonts:** bundled in the app, so there is no `apt install` step.
+- **JS/CSS assets:** built by `bench get-app`.
+- **Required apps on the site:** `install-app` installs
+  `frappe_assistant_core` on the site before this app.
+
+What is **not** automatic: `required_apps` only installs an app that is
+already in the bench; it never downloads one. That's why step 1 comes
+first. If it's skipped, `install-app` stops with
+`App frappe_assistant_core not in apps.txt`.
 
 ### Post-install configuration (required, per site)
 
