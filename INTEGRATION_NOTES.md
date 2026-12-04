@@ -3972,6 +3972,56 @@ visual check still needs a person.
 
 Tests: `kashef_chat/tests/test_display_blocks.py` (no site needed): display blocks, safe_text and the payload round trip.
 
+
+### `kashef_chat_attachment_claims`: files another app reads itself (2026-12-05)
+
+**Why.** The chat puts an attachment's content into the model's message
+before any tool runs (`file_reader.read_attachments`). For a file that
+another app reads with its own tools and rules, that breaks the app's
+containment. A supplier statement's SAP export reached the chat model as
+about 3,000 characters (24 rows), although the reconciliation tools return
+computed values only.
+
+**Hook.** In the other app's `hooks.py`:
+
+```python
+kashef_chat_attachment_claims = ["my_app.module.claim_attachment"]
+```
+
+- Each method gets `(file_doc=, content=, ext=, user=)`.
+- It returns `None` or `{"claim": True, "note": "<one short line>"}`.
+
+A claimed file shows the model only:
+- its name and `file_url`;
+- "🔒 The content of this file is not shown here.";
+- the note, whitespace collapsed and at most 300 characters.
+
+It has no `<file_content>` and no reading guide.
+
+The check is in `_read_saved_file`, before the text cache, so every path
+honours it:
+- the message;
+- a follow-up's re-read of the latest attachment (`_wire_to_llm_history`);
+- regenerate and edit-and-resend;
+- the built-in `read_attachment` tool.
+
+Text cached before the app was installed is not served for a claimed file.
+
+**Backward compatible.**
+- With no method registered, nothing changes.
+- A method that raises is logged (`Kashef Chat: kashef_chat_attachment_claims
+  ...`) and skipped, so reading behaves as without it. The trade-off is
+  deliberate: a broken detector must not break the chat's own file reading.
+- kashef_chat stays generic: it knows no app or doctype. The claiming app
+  decides which files are its own.
+
+**Verified:**
+- `tests/test_attachment_claims.py` (pure, a real .xlsx and a fake File)
+  covers no hook, a declined claim, a claim, a failing hook, a claim over
+  cached text, and the history re-read.
+- On demo-reconcile: a new chat with an SAP export, with no file lines in the
+  model's message (see kashef_reconciliation DESIGN_NOTES).
+
 ## Chat turns run as background jobs; photos are read on demand
 
 ### Why

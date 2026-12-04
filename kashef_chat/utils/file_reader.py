@@ -103,6 +103,12 @@ def read_attachments(attachments, provider_row=None, defer_vision=False):
 	has_content = False
 	for a, result in results:
 		lines = [result["header"]]
+		if result.get("claimed"):
+			# Claimed by another app (_claim): name, file_url and its note only.
+			note = f" {result['note']}" if result.get("note") else ""
+			lines.append(f"   🔒 The content of this file is not shown here.{note}")
+			blocks.append("\n".join(lines))
+			continue
 		if result.get("summary"):
 			lines.append(f"   {result['summary']}")
 
@@ -250,6 +256,11 @@ def _read_saved_file(file_url):
 		return {"error": "file could not be opened"}
 
 	ext = _extension(file_doc.file_name or file_url)
+	# Before the cache: a file another app claims never reaches the model,
+	# even if its text was cached before that app was installed.
+	claim = _claim(file_doc, content, ext)
+	if claim:
+		return claim
 	# Follow-up turns re-read the latest attachment (chat._wire_to_llm_history),
 	# so text results are cached; image units are cached per page as transcripts instead.
 	cache_key = f"kashef_chat:file_text:v{TRANSCRIBE_CACHE_VERSION}:{ext}:{hashlib.sha256(content).hexdigest()}"
@@ -264,6 +275,33 @@ def _read_saved_file(file_url):
 	if not result.get("units") and not result.get("error"):
 		frappe.cache.set_value(cache_key, result, expires_in_sec=TRANSCRIBE_CACHE_TTL_SEC)
 	return result
+
+
+CLAIM_HOOK = "kashef_chat_attachment_claims"
+CLAIM_NOTE_MAX = 300
+
+
+def _claim(file_doc, content, ext):
+	"""{"claimed": True, "note"} when an installed app claims this file through
+	the `kashef_chat_attachment_claims` hook, else None. Each hook method gets
+	(file_doc=, content=, ext=, user=) and returns None or {"claim": True,
+	"note": "<one short line>"}. A claimed file's content is not put in the
+	model's context (the message, a follow-up's re-read, regenerate, or
+	read_attachment): only its name, file_url and the note, so the app's own
+	tools read it under its own rules. A failing hook is logged and ignored,
+	so reading behaves as without it."""
+	for method in frappe.get_hooks(CLAIM_HOOK) or []:
+		try:
+			answer = frappe.get_attr(method)(
+				file_doc=file_doc, content=content, ext=ext, user=frappe.session.user
+			)
+		except Exception:
+			frappe.log_error(title=f"Kashef Chat: {CLAIM_HOOK} {method} failed", message=frappe.get_traceback())
+			continue
+		if isinstance(answer, dict) and answer.get("claim"):
+			note = " ".join(str(answer.get("note") or "").split())[:CLAIM_NOTE_MAX]
+			return {"claimed": True, "note": note}
+	return None
 
 
 def _read_client_image(attachment):
