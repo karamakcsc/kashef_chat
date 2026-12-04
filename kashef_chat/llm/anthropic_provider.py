@@ -1,3 +1,5 @@
+import json
+
 import frappe
 
 from kashef_chat.llm.base import BaseProvider, LLMOutputTruncated
@@ -29,33 +31,55 @@ class AnthropicProvider(BaseProvider):
 			kwargs["system"] = system_prompt
 		if tools:
 			kwargs["tools"] = [self._to_anthropic_tool(tool) for tool in tools]
-		if response_schema:
-			# Anthropic has no response_format: a single forced tool call whose
-			# input_schema is the wanted schema gives the same guarantee.
-			kwargs["temperature"] = 0
-			kwargs["tools"] = [
+		if not response_schema:
+			return self._from_anthropic_response(client.messages.create(**kwargs))
+
+		# Structured outputs (output_config.format) first: newer models reject
+		# both a forced tool_choice and temperature with a 400 ("tool_choice:
+		# type "tool" and "any" are not supported for this model", measured on
+		# claude-sonnet-5-5). A model without structured outputs rejects
+		# output_config instead, and gets the forced tool call it always had.
+		try:
+			response = client.messages.create(
+				**kwargs, output_config={"format": {"type": "json_schema", "schema": response_schema}}
+			)
+			result = self._from_anthropic_response(response)
+			if result["truncated"]:
+				raise LLMOutputTruncated(f"{self.model} stopped at the output token cap")
+			# A refusal carries no JSON: parsed stays empty, as with OpenAI.
+			result["parsed"] = (
+				{} if response.stop_reason == "refusal" else json.loads(result["content"] or "{}")
+			)
+			result["refused"] = response.stop_reason == "refusal"
+			return result
+		except anthropic.BadRequestError as e:
+			if not any(word in str(e) for word in ("output_config", "output_format", "structured output")):
+				raise
+		return self._send_forced_tool(client, kwargs, response_schema)
+
+	def _send_forced_tool(self, client, kwargs, response_schema):
+		"""The schema as the input_schema of one forced tool call (models
+		without structured outputs)."""
+		kwargs = dict(
+			kwargs,
+			temperature=0,
+			tools=[
 				{
 					"name": STRUCTURED_TOOL_NAME,
 					"description": "Record the result.",
 					"input_schema": response_schema,
 				}
-			]
-			kwargs["tool_choice"] = {"type": "tool", "name": STRUCTURED_TOOL_NAME}
-
-		response = client.messages.create(**kwargs)
-		result = self._from_anthropic_response(response)
-		if response_schema:
-			if result["truncated"]:
-				raise LLMOutputTruncated(f"{self.model} stopped at the output token cap")
-			result["parsed"] = next(
-				(
-					call["input"]
-					for call in result["tool_calls"] or []
-					if call["name"] == STRUCTURED_TOOL_NAME
-				),
-				{},
-			)
-			result["tool_calls"] = None
+			],
+			tool_choice={"type": "tool", "name": STRUCTURED_TOOL_NAME},
+		)
+		result = self._from_anthropic_response(client.messages.create(**kwargs))
+		if result["truncated"]:
+			raise LLMOutputTruncated(f"{self.model} stopped at the output token cap")
+		result["parsed"] = next(
+			(call["input"] for call in result["tool_calls"] or [] if call["name"] == STRUCTURED_TOOL_NAME),
+			{},
+		)
+		result["tool_calls"] = None
 		return result
 
 	@staticmethod

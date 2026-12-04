@@ -3848,10 +3848,13 @@ call.
 
 - `BaseProvider.send(..., response_schema=None, max_tokens=None)`.
   - OpenAI: `response_format={"type": "json_schema", "strict": True}`.
-  - Anthropic: has no response_format, so a single forced tool call whose
-    `input_schema` is the schema gives the same guarantee.
-  - Both set `temperature=0` for schema calls only, and return the object as
-    `"parsed"`.
+  - Anthropic: structured outputs (`output_config.format`, json_schema)
+    first, with no temperature and no tool. A model that rejects
+    `output_config` (no structured outputs) gets the old path: a single forced
+    tool call whose `input_schema` is the schema, at `temperature=0`. Any
+    other 400 is raised as before. See "Anthropic structured outputs" below.
+  - OpenAI sets `temperature=0` for schema calls only. Both return the object
+    as `"parsed"`.
 - `get_provider(row, model=None, timeout=None)`. `model` overrides the row's
   model on the same credentials, so a second reader can use another model of
   the same account without a new Providers row. `timeout` is passed to the SDK
@@ -4270,3 +4273,37 @@ The Desktop Icon arrives through `import_desktop_icon_fixtures`, which
 `migrate` runs. If the site's row is newer than the file, `migrate` keeps
 the row; `import_desktop_icon_fixtures("kashef_chat", force=True)` re-imports
 the file.
+
+
+### Anthropic structured outputs (2026-12-05)
+
+**Why.** Current Claude models reject the forced tool call that
+`AnthropicProvider` used for `response_schema`. On claude-sonnet-5-5 it fails
+with `400 tool_choice: type "tool" and "any" are not supported for this model`.
+Per the API reference, Sonnet 5.5 and Opus 5.5 also reject `temperature`. So no
+schema call to these models could succeed.
+
+**Change** (`llm/anthropic_provider.py`, `response_schema` only; chat calls
+are unchanged):
+- The first request sends `output_config={"format": {"type": "json_schema",
+  "schema": ...}}` and parses the text reply as JSON into `"parsed"`.
+- A 400 that names `output_config` / `output_format` / structured output
+  means the model has no structured outputs. The old forced tool call
+  (`_send_forced_tool`, `temperature=0`) runs instead.
+- Every other error is raised unchanged.
+- `stop_reason == "max_tokens"` still raises `LLMOutputTruncated`.
+- A refusal gives `"parsed": {}` and `"refused": True`.
+
+The contract is unchanged: `parsed` is a dict and `tool_calls` is None. A
+schema has to follow the structured-outputs rules (`additionalProperties:
+false` on every object). The strict schemas written for OpenAI already do.
+
+**Verified** on demo-reconcile through `get_provider(row, model=..., timeout=...)`:
+- text with schema on claude-sonnet-5-5 and claude-opus-5-5 →
+  `{'ok': True, 'n': 3}`;
+- an image with schema → the number in it;
+- `timeout=0.01` → `APITimeoutError`;
+- `model="claude-nonexistent-x"` → 404 naming that model, so the override is
+  what gets sent;
+- `tests/test_anthropic_structured.py` (pure, fake client) covers the
+  fallback, other 400s passing through, truncation and refusal.
