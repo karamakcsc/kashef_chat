@@ -3831,6 +3831,11 @@ file now wraps them without changing them:
 - `render_pdf_pages(content)`: new. Renders every page as an image, whatever
   its text layer, for callers that read all pages with a vision model. The
   chat's own `_read_pdf` (text layer first) is untouched.
+- `pdf_page_texts(content)`: new (2026-12-05). Returns `(page_count, [text or
+  None])`. A page gets its text layer when `_read_pdf` would use it (at least
+  `PDF_MIN_TEXT_CHARS` characters, and `_is_mostly_image` is false); otherwise
+  it gets None. Callers can then read text-layer pages without vision and
+  render only the rest. Additive only: no existing function changed.
 - The pandas branch of `_read_spreadsheet` moved into `_read_pandas_rows` so
   both paths share it. Same call, same output.
 

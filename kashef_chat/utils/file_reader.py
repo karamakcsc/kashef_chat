@@ -607,6 +607,24 @@ def render_pdf_pages(content, dpi=PDF_RENDER_DPI, max_pages=MAX_PDF_PAGES):
 	return doc.page_count, images
 
 
+def pdf_page_texts(content, max_pages=MAX_PDF_PAGES):
+	"""(page_count, [text or None per page]) for the first max_pages pages: a
+	page's text layer when it has a usable one by the same rule the chat's own
+	PDF reading uses (at least PDF_MIN_TEXT_CHARS characters and not a scan
+	with a thin text layer), else None. For callers that read text-layer
+	pages without vision and render only the rest (render_pdf_pages)."""
+	import fitz
+
+	doc = fitz.open(stream=content, filetype="pdf")
+	texts = []
+	for index in range(min(doc.page_count, max_pages)):
+		page = doc[index]
+		page_text = page.get_text("text", sort=True).strip()
+		usable = len(page_text) >= PDF_MIN_TEXT_CHARS and not _is_mostly_image(page, page_text)
+		texts.append(page_text if usable else None)
+	return doc.page_count, texts
+
+
 def read_sheet_rows(content, ext):
 	"""{sheet_name: [row tuples]} for xlsx/xlsm (openpyxl read-only) or xls/ods (pandas)."""
 	if ext in ("xlsx", "xlsm"):
