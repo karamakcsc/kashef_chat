@@ -11,11 +11,18 @@
  "link_to": "Kashef Chat",
  "link_type": "Workspace Sidebar",
  "logo_url": "/assets/kashef_chat/icons/kashef-chat.svg",
- "modified": "2026-12-04 12:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "name": "Kashef Chat",
  "owner": "Administrator",
  "restrict_removal": 0,
- "roles": [],
+ "roles": [
+  {
+   "doctype": "Has Role",
+   "parentfield": "roles",
+   "parenttype": "Desktop Icon",
+   "role": "Desk User"
+  }
+ ],
  "standard": 1
 }

@@ -118,7 +118,13 @@ fixtures = [
 # Migration
 # ------------
 
-after_migrate = ["kashef_chat.setup.seed_defaults.seed_system_prompt"]
+# Fill empty settings with the shipped defaults and add the missing Providers
+# rows (no keys); never changes a value a site has (setup/defaults.py).
+after_install = ["kashef_chat.setup.seed_defaults.apply_defaults"]
+after_migrate = ["kashef_chat.setup.seed_defaults.apply_defaults"]
+
+# Settings defaults per app, for setup/defaults.py and `bench kashef-check-defaults`.
+kashef_defaults = ["kashef_chat.setup.default_settings.spec"]
 
 # Uninstallation
 # ------------

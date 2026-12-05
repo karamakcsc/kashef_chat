@@ -4364,3 +4364,68 @@ false` on every object). The strict schemas written for OpenAI already do.
   what gets sent;
 - `tests/test_anthropic_structured.py` (pure, fake client) covers the
   fallback, other 400s passing through, truncation and refusal.
+
+## Install-time defaults and the read-only check (2026-12-06)
+
+**Why.** A new site had to be set up by hand: the Providers rows, the File
+Reading Provider, chat access, and FAC switches in kashef_reconciliation. A
+site's working setup could only be copied by reading another site. Now the
+apps ship that setup as code, and `bench install-app` / `migrate` apply it.
+
+**How.**
+
+- `setup/defaults.py` is a generic engine. An app's `kashef_defaults` hook
+  returns specs: a single, records, fac or desktop_icons.
+- `setup/default_settings.py` holds this app's spec.
+- `seed_defaults.apply_defaults` runs on `after_install` and `after_migrate`.
+  `seed_system_prompt` stays as an alias.
+
+**Fill rules (existing sites are unchanged).**
+
+- A field is filled only when it was never stored (a fresh site, or a field
+  added later) or is stored empty.
+- A Check stored as 0 is a choice and is left alone.
+- `keep_empty` fields are also left alone when empty, because empty is a
+  choice there. Example: `file_reading_provider` empty means "the chat's own
+  provider".
+- Providers rows are added by `provider_name` when missing. Existing rows are
+  never edited. A deleted row comes back on the next migrate, so untick
+  Enabled instead.
+- `chat_access_roles` is filled with [All] only while the table is empty.
+  Empty already means everyone.
+- Applying twice is the same as applying once. The tests run it 10 times.
+
+**Secrets never ship.** A Password field, or any field or column whose name
+holds key, secret, token or password, is skipped when filling and when
+comparing. The Providers rows ship without `api_key`.
+
+**Missing keys.**
+
+- `llm.factory.MissingAPIKey` (a ValidationError) is raised by `get_provider`
+  before any client is built. The message is bilingual: "أضف API key لـ <row> بـ
+  Kashef Chat Settings — Add an API key for <row> in Kashef Chat Settings".
+- `friendly_error` passes it to the chat as it is.
+- The settings form shows a red warning for each enabled row that needs a key
+  and has none. A Custom row with a base_url needs no key.
+
+**Desktop icon roles.** `desktop_icon/kashef_chat.json` now lists Desk User.
+Migrate imports the file because its `modified` is newer. Who sees the icon is
+unchanged: the module and sidebar permissions already limited it.
+
+**Check.** `bench --site <site> kashef-check-defaults [--all]` compares the
+site with every installed app's specs and writes nothing. It reads each app's
+hooks.py with `app_name=` instead of the cached hook merge, so it sees the code
+on disk before a migrate or clear-cache.
+
+Run on demo-reconcile on 2026-12-06: 65 checked, 61 same, 4 differ, all
+expected:
+
+- two desktop icon role lists: the app files are imported by the next migrate;
+- `third_image_mode` empty: code reads empty as "strips";
+- `closed_check` empty: code reads empty as Off.
+
+**Verified.**
+
+- `tests/test_install_defaults.py`, 16 pure tests.
+- The check above, run on demo-reconcile without writing to it.
+- Install on a fresh site was **not** run. No site was created for this work.

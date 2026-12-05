@@ -33,7 +33,7 @@ relevant section before changing a feature, and add one for new work.
 | `kashef_chat/api/export.py` | Chat tables to PDF / Excel / email (`export_table_pdf`, `export_table_excel`, `send_table_email`) |
 | `kashef_chat/api/voice.py` | Voice: `transcribe_audio` (Whisper), `text_to_speech`; key = `Kashef Chat Settings.whisper_api_key` |
 | `kashef_chat/api/dashboard_chart_source.py` | `get_saved_chart_data` for charts pinned from chat to Desk dashboards |
-| `kashef_chat/setup/seed_defaults.py` | `after_migrate` hook that seeds the system prompt |
+| `kashef_chat/setup/` | Install-time defaults: `defaults.py` (generic fill/compare engine, `kashef_defaults` hook), `default_settings.py` (this app's values; Providers rows without keys), `seed_defaults.apply_defaults` (`after_install`/`after_migrate`). Read-only check: `bench --site <site> kashef-check-defaults` (`commands.py`). See INSTALL.md and INTEGRATION_NOTES ("Install-time defaults") |
 | `kashef_chat/public/js/kashef_chat.bundle.js` | The whole Desk UI (single bundle); styles in `public/scss/kashef_chat.bundle.scss` |
 | `kashef_chat/patches/` | Migrations (`patches.txt`, `[post_model_sync]`) |
 | `kashef_chat/api/permission.py` | `has_app_permission`: who sees Kashef Chat on the Apps menu (`add_to_apps_screen` in `hooks.py`) |

@@ -1,12 +1,18 @@
 import frappe
 
-from kashef_chat.default_system_prompt import DEFAULT_SYSTEM_PROMPT
+from kashef_chat.setup import default_settings, defaults
+
+
+def apply_defaults():
+	"""after_install and after_migrate: fill what is empty with the defaults
+	(setup/default_settings.py) and add the missing Providers rows. A value a
+	site has is never changed, so running it again changes nothing."""
+	changed = defaults.apply(default_settings.spec())
+	if any(changed.values()):
+		frappe.logger("kashef_chat").info(f"Kashef Chat defaults filled: {changed}")
+	return changed
 
 
 def seed_system_prompt():
-	"""Runs on every migrate. Only fills the field if it's still empty, so an
-	admin's edits are never overwritten."""
-	settings = frappe.get_single("Kashef Chat Settings")
-	if not settings.system_prompt:
-		settings.system_prompt = DEFAULT_SYSTEM_PROMPT
-		settings.save(ignore_permissions=True)
+	"""Kept for callers of the old hook name: the prompt is one of the defaults."""
+	return apply_defaults()

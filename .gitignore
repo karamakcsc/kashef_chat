@@ -53,3 +53,10 @@ jspm_packages/
 
 # Aider AI Chat
 .aider*
+
+# Secrets and local data (never committed)
+site_config*.json
+*.pem
+*.key
+.env.*
+local_samples/

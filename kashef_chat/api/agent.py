@@ -177,6 +177,10 @@ def builtin_tools_list():
 
 def friendly_error(exc):
 	"""A message for the chat when a turn fails; details go to the Error Log."""
+	from kashef_chat.llm.factory import MissingAPIKey
+
+	if isinstance(exc, MissingAPIKey):
+		return str(exc)
 	name = type(exc).__name__
 	if "Timeout" in name or "timed out" in str(exc).lower():
 		return _(
