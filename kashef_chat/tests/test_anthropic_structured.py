@@ -52,6 +52,8 @@ class TestStructured(unittest.TestCase):
 		self.assertIn("output_config", calls[0])
 		self.assertNotIn("temperature", calls[0])
 		self.assertNotIn("tool_choice", calls[0])
+		# Billed input and output (thinking included) next to the total, for cost.
+		self.assertEqual((out["input_tokens"], out["output_tokens"], out["tokens_used"]), (5, 7, 12))
 
 	def test_falls_back_to_forced_tool(self):
 		def create(kw):

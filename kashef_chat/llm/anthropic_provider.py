@@ -155,5 +155,7 @@ class AnthropicProvider(BaseProvider):
 			"content": "\n".join(text_parts),
 			"tool_calls": tool_calls or None,
 			"tokens_used": (usage.input_tokens + usage.output_tokens) if usage else None,
+			"input_tokens": usage.input_tokens if usage else None,
+			"output_tokens": usage.output_tokens if usage else None,  # thinking included
 			"truncated": getattr(response, "stop_reason", None) == "max_tokens",
 		}

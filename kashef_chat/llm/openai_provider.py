@@ -119,5 +119,7 @@ class OpenAIProvider(BaseProvider):
 			"content": message.content or "",
 			"tool_calls": tool_calls,
 			"tokens_used": usage.total_tokens if usage else None,
+			"input_tokens": getattr(usage, "prompt_tokens", None) if usage else None,
+			"output_tokens": getattr(usage, "completion_tokens", None) if usage else None,
 			"truncated": response.choices[0].finish_reason == "length",
 		}

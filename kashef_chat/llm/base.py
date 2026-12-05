@@ -50,7 +50,9 @@ class BaseProvider(ABC):
 		max_tokens: int | None = None,
 	) -> dict:
 		"""Returns {"role": "assistant", "content": str, "tool_calls": list[dict] | None,
-		"tokens_used": int | None, "truncated": bool, "parsed": dict (only with response_schema)}"""
+		"tokens_used": int | None, "input_tokens": int | None, "output_tokens": int | None,
+		"truncated": bool, "parsed": dict (only with response_schema)}
+		output_tokens includes any reasoning/thinking the model was billed for."""
 		raise NotImplementedError
 
 

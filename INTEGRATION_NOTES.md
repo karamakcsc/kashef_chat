@@ -3860,6 +3860,13 @@ call.
   the same account without a new Providers row. `timeout` is passed to the SDK
   client. With `None` the SDK default (~600 s) still applies, as before.
   Background callers should set one, because gunicorn kills a request at 120 s.
+- Every reply also has `"input_tokens"` and `"output_tokens"` (2026-12-05),
+  besides `"tokens_used"` (their sum). Thinking/reasoning is billed as output,
+  and a caller that splits the total itself counted it as input: measured cost
+  on Opus 5.5 came out about 25% low. `None` when the SDK gives no usage.
+  Callers that only read `tokens_used` are unaffected. Verified by
+  `tests/test_anthropic_structured.py` and on the demo site (reconciliation
+  measurement scripts).
 - Every reply now has `"truncated"` (`finish_reason == "length"` /
   `stop_reason == "max_tokens"`). For chat calls it's only information. With a
   `response_schema` it raises `LLMOutputTruncated`, because a cut-off JSON
