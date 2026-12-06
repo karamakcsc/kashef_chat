@@ -9,6 +9,18 @@ try:
 except ImportError:
 	openai = None
 
+# Reasoning models (gpt-5*, o1/o3/o4…) accept only the default temperature and
+# answer temperature=0 with a 400 ("'temperature' does not support 0 with this
+# model", gpt-5-mini as a statement reader on demo, 2026-12-06: every page
+# failed). Such a request is sent again without it, and the model is
+# remembered (endpoint, model) for this process so later requests skip the failed call.
+_NO_TEMPERATURE = set()
+
+
+def _rejects_temperature(error):
+	text = str(error).lower()
+	return "temperature" in text and ("unsupported" in text or "does not support" in text)
+
 
 class OpenAIProvider(BaseProvider):
 	def send(self, messages, system_prompt="", tools=None, response_schema=None, max_tokens=None):
@@ -18,6 +30,7 @@ class OpenAIProvider(BaseProvider):
 			frappe.throw("tools and response_schema can't be combined")
 
 		client = openai.OpenAI(**self.client_kwargs())
+		model_key = (self.base_url or "", self.model)
 
 		kwargs = {
 			"model": self.model,
@@ -29,13 +42,21 @@ class OpenAIProvider(BaseProvider):
 			kwargs["max_completion_tokens"] = max_tokens
 		if response_schema:
 			# Extraction wants the same reading every time.
-			kwargs["temperature"] = 0
+			if model_key not in _NO_TEMPERATURE:
+				kwargs["temperature"] = 0
 			kwargs["response_format"] = {
 				"type": "json_schema",
 				"json_schema": {"name": "structured_output", "strict": True, "schema": response_schema},
 			}
 
-		response = client.chat.completions.create(**kwargs)
+		try:
+			response = client.chat.completions.create(**kwargs)
+		except openai.BadRequestError as e:
+			if "temperature" not in kwargs or not _rejects_temperature(e):
+				raise
+			_NO_TEMPERATURE.add(model_key)
+			kwargs.pop("temperature")
+			response = client.chat.completions.create(**kwargs)
 		result = self._from_openai_response(response)
 		if response_schema:
 			if result["truncated"]:

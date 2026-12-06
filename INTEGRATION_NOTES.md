@@ -4447,3 +4447,16 @@ included, and the list refreshes when rows are added, removed or renamed.
   `validate()` already rejects a name that is not a row.
 - **Defaults check:** `kashef-check-defaults` is unaffected, because the
   engine reads fieldtypes only to spot Check and Password fields.
+
+## Models that reject temperature=0 (2026-12-06)
+
+Structured requests (`response_schema`) to OpenAI send `temperature=0` so a
+reading is the same every time. Reasoning models (gpt-5*, o1/o3/o4…) accept
+only the default temperature and answer with a 400 ("'temperature' does not
+support 0 with this model"). On demo, gpt-5-mini as the statement reader
+failed every page this way, and the zoomed check read none of its 114 cells.
+
+`OpenAIProvider.send` now sends such a request again without `temperature`
+when the 400 names it, and remembers (base_url, model) for the process so
+later requests skip the failed call. Any other 400 is raised as before.
+Verified: `kashef_chat.tests.test_openai_temperature` (fake client).
