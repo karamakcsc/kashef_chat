@@ -24,14 +24,20 @@ class Single:
 		self.stored = dict(stored or {})
 		self.tables = {k: [dict(r) for r in v] for k, v in (tables or {}).items()}
 
-	def apply(self, spec, types):
+	def apply(self, spec, types, install=True):
+		"""install=True: after_install or the v0_5 patch; False: a migrate."""
 		changed = []
 		for table, t in spec.get("tables", {}).items():
+			if t.get("install_only") and not install:
+				continue
 			rows = self.tables.setdefault(table, [])
 			for row in d.rows_to_add(rows, t["rows"], t["key"], t.get("mode", "missing")):
 				rows.append(row)
 				changed.append(row[t["key"]])
-		for field, value in d.missing_fields(self.stored, spec["fields"], types, spec.get("keep_empty", ())).items():
+		todo = d.missing_fields(self.stored, spec["fields"], types, spec.get("keep_empty", ()))
+		refs = spec.get("row_refs") or {}
+		todo = d.drop_dangling(todo, refs, {f: {r[ref["key"]] for r in self.tables.get(ref["table"], [])} for f, ref in refs.items()})
+		for field, value in todo.items():
 			self.stored[field] = value
 			changed.append(field)
 		return changed
@@ -77,6 +83,36 @@ class TestFillRules(unittest.TestCase):
 			self.assertFalse([k for k in r if d.is_secret(k)])
 		for r in ds.PROVIDERS:
 			self.assertNotIn("api_key", r)
+
+	def test_providers_are_added_at_install_only(self):
+		s = Single(stored={"enable_chat": 1})
+		s.apply(chat_spec(), TYPES, install=True)
+		self.assertEqual(len(s.tables["providers"]), 3)
+		# The site deletes Claude Reader on purpose: later migrates keep it deleted.
+		s.tables["providers"] = [r for r in s.tables["providers"] if r["provider_name"] != "Claude Reader"]
+		for _ in range(3):
+			self.assertEqual(s.apply(chat_spec(), TYPES, install=False), [])
+		self.assertNotIn("Claude Reader", [r["provider_name"] for r in s.tables["providers"]])
+
+	def test_a_migrate_on_an_old_site_adds_no_rows_and_names_no_missing_row(self):
+		# A site from before the defaults, before its v0_5 patch: no rows, so the
+		# File Reading Provider default (a row name) is not filled either;
+		# validate() would reject it and the migrate would fail.
+		s = Single(stored={"enable_chat": 1})
+		changed = s.apply(chat_spec(), TYPES, install=False)
+		self.assertNotIn("providers", s.tables)
+		self.assertNotIn("file_reading_provider", changed)
+		self.assertIn("max_agent_iterations", changed)
+		# The patch (install=True) then adds the rows and the name.
+		changed = s.apply(chat_spec(), TYPES, install=True)
+		self.assertIn("file_reading_provider", changed)
+		self.assertEqual(s.stored["file_reading_provider"], "OpenAI File Reader")
+
+	def test_the_patch_is_listed_once(self):
+		path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "patches.txt")
+		with open(path, encoding="utf-8") as f:
+			lines = [x.strip() for x in f]
+		self.assertEqual(lines.count("kashef_chat.patches.v0_5.add_default_providers"), 1)
 
 	def test_a_role_list_is_filled_only_while_empty(self):
 		self.assertEqual(d.rows_to_add([], [{"role": "All"}], "role", "empty"), [{"role": "All"}])

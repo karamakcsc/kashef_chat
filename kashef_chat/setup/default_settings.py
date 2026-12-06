@@ -42,8 +42,12 @@ def spec():
 			"fields": CHAT_FIELDS,
 			# Empty File Reading Provider = the chat's own provider reads files.
 			"keep_empty": ["file_reading_provider"],
-			# Added when no row of that name exists; a row the site has is never changed.
-			"tables": {"providers": {"key": "provider_name", "rows": PROVIDERS, "mode": "missing"}},
+			# Added once (install, or the v0_5 patch on older sites) when no row
+			# of that name exists; a row the site has is never changed, and a
+			# row it deleted is not added back by later migrates.
+			"tables": {"providers": {"key": "provider_name", "rows": PROVIDERS, "mode": "missing", "install_only": True}},
+			# validate() rejects a File Reading Provider that isn't a row.
+			"row_refs": {"file_reading_provider": {"table": "providers", "key": "provider_name"}},
 		},
 		{
 			"type": "single",

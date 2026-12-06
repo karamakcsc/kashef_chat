@@ -9,8 +9,8 @@ kashef_reconciliation's INSTALL.md.
 | | Version tested |
 |---|---|
 | Python | 3.14 |
-| frappe | 16.x (tested 16.62.2) |
-| erpnext | 16.x (tested 16.62.0). Optional for the chat itself; conversations are stored as Notes. |
+| frappe | 16.x (tested on 16.33 and 16.62) |
+| erpnext | 16.x (tested on 16.33 and 16.62). Optional for the chat itself; conversations are stored as Notes. |
 | frappe_assistant_core (FAC) | 2.5.x (tested 2.5.1) |
 
 - **No apt packages.** The PDF export uses reportlab with DejaVu fonts bundled
@@ -19,6 +19,14 @@ kashef_reconciliation's INSTALL.md.
 - **No OCR.** Photos and scanned pages are read by a vision model through the
   Providers table (section 5).
 - Outbound HTTPS to the model providers you use.
+
+**`pip check` on a shared bench** may list two conflicts. Both come from other
+apps' packages, not from the Kashef apps:
+
+- `pymupdf4llm` / `pymupdf-layout` want `pymupdf==2.2`. Nothing in these apps
+  requires them.
+- `python-dateutil` 4.x does not satisfy frappe's `~=2.9`. It was pulled in by
+  another app's dependency.
 
 ## 2. Install
 
@@ -33,7 +41,9 @@ bench restart
 Installing fills in:
 
 - Kashef Chat Settings: the chat on, the system prompt, the File Reading
-  Provider, and three Providers rows with no keys.
+  Provider, and three Providers rows with no keys. The rows are added once,
+  at install (sites that had kashef_chat before get them once, through the
+  `v0_5.add_default_providers` patch).
 - Kashef Chat Permissions: attachments (pdf, png, jpg, jpeg, xlsx; 10 MB),
   voice input, notification sounds, and access for every role.
 - The Kashef Chat desktop icon for Desk users.
@@ -87,9 +97,10 @@ bench --site <site> kashef-check-defaults [--all]
 ```
 
 **Update:** pull, then run `bench --site <site> migrate`, `bench build --app
-kashef_chat` and restart. Migrate fills only empty or new settings and adds
-missing Providers rows. A value the site set is never changed. Untick
-Enabled to stop using a row: a deleted row is added back on the next migrate.
+kashef_chat` and restart. Migrate fills only empty or new settings. A value
+the site set is never changed. Migrate never adds Providers rows, so a row you
+delete stays deleted (unticking Enabled works too). A default that names a row,
+such as File Reading Provider, is filled only while that row exists.
 
 **Uninstall:** run `bench --site <site> backup`. Then uninstall the apps that
 need kashef_chat first (kashef_reconciliation), then run `bench --site <site>

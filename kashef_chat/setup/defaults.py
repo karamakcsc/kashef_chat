@@ -10,7 +10,12 @@ An app describes what a new site should start with as a list of "specs"
   choice) and the `keep_empty` fields, where empty is a choice too (e.g. a
   reader's model override: empty = the row's own model). Table rows: mode "missing" adds the rows whose key is
   not there yet (Providers); mode "empty" fills a table only when it has no
-  rows (role lists).
+  rows (role lists). A table with "install_only": true is applied only when
+  the app is installed (and by a one-time patch for sites that had the app
+  before), never by migrate: a row a site deleted on purpose stays deleted.
+  "row_refs": {field: {"doctype", "table", "key"}} names fields whose value
+  is a row of a table (a provider name): such a default is filled only while
+  that row exists, so a missing row never makes the save fail validation.
 - {"type": "records", "doctype", "key", "rows"}: records added when no record
   has that key. Existing records are never changed.
 - {"type": "fac", "plugins", "tools"}: Frappe Assistant Core flags (applied by
@@ -67,6 +72,12 @@ def rows_to_add(existing, wanted, key, mode="missing"):
 		have = {r.get(key) for r in existing}
 		add = [w for w in wanted if w.get(key) not in have]
 	return [{k: v for k, v in w.items() if not is_secret(k)} for w in add]
+
+
+def drop_dangling(todo, refs, names):
+	"""todo without the fields whose default names a row that doesn't exist.
+	refs: {field: ref}; names: {field: set of existing row keys}."""
+	return {f: v for f, v in todo.items() if f not in refs or v in names.get(f, set())}
 
 
 def same_value(a, b):
@@ -137,9 +148,19 @@ def _stored(doctype):
 	return frappe.db.get_singles_dict(doctype, cast=True)
 
 
-def apply_single(spec):
+def _row_names(ref, doc=None):
+	import frappe
+
+	if doc is not None and ref.get("doctype") in (None, doc.doctype):
+		rows = doc.get(ref["table"])
+	else:
+		rows = frappe.get_single(ref["doctype"]).get(ref["table"])
+	return {r.get(ref["key"]) for r in rows}
+
+
+def apply_single(spec, install=False):
 	"""Fill the empty fields and add the missing rows of one Single. Returns
-	what changed ([] the second time)."""
+	what changed ([] the second time). install: also the install_only tables."""
 	import frappe
 
 	doctype = spec["doctype"]
@@ -150,12 +171,14 @@ def apply_single(spec):
 	changed = []
 	# Rows first: a field can name a row (file_reading_provider), and validate checks it.
 	for table, t in (spec.get("tables") or {}).items():
-		if not meta.has_field(table):
+		if not meta.has_field(table) or (t.get("install_only") and not install):
 			continue
 		existing = [r.as_dict() for r in doc.get(table)]
 		for row in rows_to_add(existing, t["rows"], t["key"], t.get("mode", "missing")):
 			doc.append(table, row)
 			changed.append(f"{table}: {row.get(t['key'])}")
+	refs = spec.get("row_refs") or {}
+	todo = drop_dangling(todo, refs, {f: _row_names(r, doc) for f, r in refs.items() if f in todo})
 	for field, value in todo.items():
 		doc.set(field, value)
 		changed.append(field)
@@ -185,12 +208,13 @@ def apply_records(spec):
 	return added
 
 
-def apply(specs):
-	"""Apply the single and records specs (FAC and icons are left to their owner)."""
+def apply(specs, install=False):
+	"""Apply the single and records specs (FAC and icons are left to their owner).
+	install: True from after_install and the one-time patch, False from migrate."""
 	done = {}
 	for spec in specs:
 		if spec["type"] == "single":
-			done[spec["doctype"]] = apply_single(spec)
+			done[spec["doctype"]] = apply_single(spec, install)
 		elif spec["type"] == "records":
 			done[spec["doctype"]] = apply_records(spec)
 	return done
@@ -211,6 +235,8 @@ def check_single(spec):
 	for table, t in (spec.get("tables") or {}).items():
 		existing = [r.as_dict() for r in doc.get(table)]
 		for key, status, diff in compare_rows(existing, t["rows"], t["key"], t.get("mode", "missing")):
+			if status == "missing" and t.get("install_only"):
+				status = "missing (added only at install: kept deleted)"
 			lines.append(("row", f"{table}: {key}", json.dumps(diff, ensure_ascii=False, default=str) if diff else "", "", status))
 	return lines
 

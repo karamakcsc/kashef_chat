@@ -4388,9 +4388,14 @@ apps ship that setup as code, and `bench install-app` / `migrate` apply it.
 - `keep_empty` fields are also left alone when empty, because empty is a
   choice there. Example: `file_reading_provider` empty means "the chat's own
   provider".
-- Providers rows are added by `provider_name` when missing. Existing rows are
-  never edited. A deleted row comes back on the next migrate, so untick
-  Enabled instead.
+- Providers rows (`install_only`) are added by `provider_name` once: at
+  install, and for sites that had the app before, by the one-time patch
+  `patches/v0_5/add_default_providers` (frappe marks it done on a new
+  install). Migrate never adds them, so a row a site deleted on purpose stays
+  deleted. Existing rows are never edited.
+- `row_refs`: a default that names a row (`file_reading_provider`; the
+  reconciliation reader providers) is filled only while that row exists.
+  validate() rejects an unknown name, and the save would break the migrate.
 - `chat_access_roles` is filled with [All] only while the table is empty.
   Empty already means everyone.
 - Applying twice is the same as applying once. The tests run it 10 times.
@@ -4426,6 +4431,6 @@ expected:
 
 **Verified.**
 
-- `tests/test_install_defaults.py`, 16 pure tests.
+- `tests/test_install_defaults.py`, 19 pure tests (install-only rows, row_refs, the patch listed once).
 - The check above, run on demo-reconcile without writing to it.
 - Install on a fresh site was **not** run. No site was created for this work.
