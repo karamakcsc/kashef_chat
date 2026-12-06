@@ -38,12 +38,12 @@
   {
    "description": "Must match the Provider Name of a row in the Providers table below.",
    "fieldname": "default_provider",
-   "fieldtype": "Data",
+   "fieldtype": "Autocomplete",
    "label": "Default Provider"
   },
   {
    "fieldname": "file_reading_provider",
-   "fieldtype": "Data",
+   "fieldtype": "Autocomplete",
    "label": "File Reading Provider",
    "description": "Provider Name (from the Providers table) used to read photos and scanned PDF pages. Leave empty to use the chat's own provider. Pick a strong vision model — handwriting accuracy depends almost entirely on it."
   },
@@ -84,7 +84,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-10-27 23:51:28.524702",
+ "modified": "2026-12-06 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kashef Chat",
  "name": "Kashef Chat Settings",

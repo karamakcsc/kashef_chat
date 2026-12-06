@@ -4434,3 +4434,16 @@ expected:
 - `tests/test_install_defaults.py`, 19 pure tests (install-only rows, row_refs, the patch listed once).
 - The check above, run on demo-reconcile without writing to it.
 - Install on a fresh site was **not** run. No site was created for this work.
+
+## Default Provider and File Reading Provider as choice lists (2026-12-06)
+
+These two fields changed from Data to Autocomplete. They offer the
+`provider_name` of the rows in the form's Providers table, unsaved rows
+included, and the list refreshes when rows are added, removed or renamed.
+
+- **Stored value:** still the name. A Link would store the child row's hash
+  and break `get_provider_row`.
+- **Scope:** a form-only change. Nothing in the chat or file reading changed.
+  `validate()` already rejects a name that is not a row.
+- **Defaults check:** `kashef-check-defaults` is unaffected, because the
+  engine reads fieldtypes only to spot Check and Password fields.

@@ -157,6 +157,16 @@ class TestDoctypeDefaultsAgree(unittest.TestCase):
 		for field, value in ds.PERMISSION_FIELDS.items():
 			self.assertEqual(str(fields[field]), str(value), field)
 
+	def test_provider_name_fields_are_autocomplete_not_link(self):
+		# A Link would store the child row's hash name and break get_provider_row.
+		path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "kashef_chat", "doctype", "kashef_chat_settings", "kashef_chat_settings.json")
+		with open(path, encoding="utf-8") as f:
+			fields = {x["fieldname"]: x for x in json.load(f)["fields"]}
+		for field in ("default_provider", "file_reading_provider"):
+			self.assertEqual(fields[field]["fieldtype"], "Autocomplete", field)
+		self.assertNotIn("default", fields["default_provider"])
+		self.assertEqual(ds.CHAT_FIELDS["file_reading_provider"], "OpenAI File Reader")
+
 	def test_the_shipped_prompt_is_the_default_prompt(self):
 		from kashef_chat.default_system_prompt import DEFAULT_SYSTEM_PROMPT
 
